@@ -1,0 +1,26 @@
+
+# Continuity
+SESSION_HANDOFF.md
+.continuity/
+
+# Node and build output
+node_modules/
+dist/
+.turbo/
+.corepack-temp/
+.pnpm-store/
+coverage/
+test-results/
+playwright-report/
+
+# Environment and local machine config
+.env
+.env.*
+!.env.example
+.mcp.json
+
+# Local logs and OS files
+*.log
+*.pid
+.DS_Store
+Thumbs.db

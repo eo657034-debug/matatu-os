@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "Matatu OS Driver",
+    "slug": "matatu-os-driver",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "backgroundColor": "#09090b",
+      "resizeMode": "contain"
+    },
+    "android": {
+      "package": "ke.matatu.os.driver",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "ke.matatu.os.driver",
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "location",
+          "fetch"
+        ],
+        "NSLocationWhenInUseUsageDescription": "Matatu OS reports trip progress to your SACCO dispatcher while you are on duty.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Matatu OS continues reporting trip location if you lock your phone during a journey."
+      }
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Matatu OS continues reporting trip location if you lock your phone during a journey.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ]
+    ]
+  }
+}

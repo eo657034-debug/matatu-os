@@ -1,0 +1,29 @@
+{
+  "name": "matatu-os",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.12.1",
+  "scripts": {
+    "dev:api": "corepack pnpm --filter @matatu/api dev",
+    "dev:creator": "corepack pnpm --filter @matatu/creator dev",
+    "dev:admin": "corepack pnpm --filter @matatu/admin dev",
+    "dev:driver": "corepack pnpm --filter @matatu/driver dev",
+    "dev:passenger": "corepack pnpm --filter @matatu/passenger dev",
+    "dev:all": "corepack pnpm --parallel --filter @matatu/api --filter @matatu/admin --filter @matatu/creator --filter @matatu/driver --filter @matatu/passenger dev",
+    "apps:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\launch-desktop.ps1",
+    "build": "corepack pnpm -r build",
+    "typecheck": "corepack pnpm -r typecheck",
+    "test": "corepack pnpm -r test",
+    "db:generate": "prisma generate --schema prisma/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema prisma/schema.prisma",
+    "db:seed": "corepack pnpm --filter @matatu/api seed",
+    "db:studio": "prisma studio --schema prisma/schema.prisma"
+  },
+  "devDependencies": {
+    "@prisma/client": "6.19.3",
+    "@types/node": "^22.15.21",
+    "prisma": "6.19.3",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}

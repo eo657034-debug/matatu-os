@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Matatu OS SACCO Admin",
+  "short_name": "SACCO Admin",
+  "description": "Manage SACCO fleet and operations with Matatu OS.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#123c36",
+  "theme_color": "#123c36",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

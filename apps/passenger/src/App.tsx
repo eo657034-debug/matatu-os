@@ -1,0 +1,159 @@
+import { lazy, Suspense, useEffect, useState } from "react";
+import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
+import type { LiveTripMapItem } from "@matatu/maps";
+import type { FareQuote, PassengerTripSummary, PublicTripTrackingItem, UserSummary } from "@matatu/shared-types";
+
+const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
+const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
+type DepthMode = "standard" | "enhanced";
+function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
+function money(minor: number | null | undefined, currency = "KES") { return minor == null ? "—" : new Intl.NumberFormat("en-KE", { style: "currency", currency }).format(minor / 100); }
+
+function App() {
+  const [depthMode, setDepthMode] = useState<DepthMode>(readDepthMode);
+  const [user, setUser] = useState<UserSummary | null>(null); const [trips, setTrips] = useState<PassengerTripSummary[]>([]); const [selected, setSelected] = useState<PassengerTripSummary | null>(null); const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? ""); const [fromStage, setFromStage] = useState(""); const [toStage, setToStage] = useState(""); const [capacity, setCapacity] = useState<{ availableSeats: number; capacity: number } | null>(null); const [quote, setQuote] = useState<FareQuote | null>(null); const [booking, setBooking] = useState<{ reference: string; id: string } | null>(null); const [paymentMessage, setPaymentMessage] = useState<string | null>(null); const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
+  const [activeTracking, setActiveTracking] = useState<PublicTripTrackingItem[]>([]);
+  const [trackingNetworkId, setTrackingNetworkId] = useState("");
+  const [trackingError, setTrackingError] = useState<string | null>(null);
+  useEffect(() => {
+    document.documentElement.dataset.depthMode = depthMode;
+    localStorage.setItem("matatu-os-depth-mode", depthMode);
+  }, [depthMode]);
+  useEffect(() => { const token = sessionStorage.getItem("matatu_passenger_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (profile.role !== "PASSENGER") { signOut(); setError("Use a passenger account to access this app."); return; } setUser(profile); }).catch(signOut); }, []);
+  useEffect(() => {
+    const networkId = saccoId.trim();
+    if (!user || !networkId) { setActiveTracking([]); setTrackingNetworkId(""); return; }
+    setActiveTracking([]);
+    setTrackingNetworkId(networkId);
+    let active = true;
+    let fetching = false;
+    const refresh = async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const latest = await api.discoveryActiveTracking(networkId);
+        if (active) { setActiveTracking(latest); setTrackingError(null); }
+      } catch (cause) {
+        if (active) setTrackingError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to refresh bus locations");
+      } finally {
+        fetching = false;
+      }
+    };
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 30_000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [user, saccoId]);
+  const stages = selected?.route.stages ?? [];
+  const fromIndex = stages.findIndex(stage => stage.id === fromStage);
+  const toIndex = stages.findIndex(stage => stage.id === toStage);
+  const canQuote = Boolean(selected && fromIndex >= 0 && toIndex > fromIndex);
+  const mapItems: LiveTripMapItem[] = (trackingNetworkId === saccoId.trim() ? activeTracking : []).map(item => ({
+    tripId: item.tripId,
+    status: item.status,
+    route: item.route,
+    vehicle: item.vehicle,
+    location: item.location,
+    isFresh: item.isFresh
+  }));
+  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("Use a passenger account to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_passenger_token", result.accessToken); const profile = await api.me(); setUser(profile); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
+  function signOut() { sessionStorage.removeItem("matatu_passenger_token"); api.setToken(undefined); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); }
+  async function search(event?: React.FormEvent) { event?.preventDefault(); if (!saccoId) { setError("Enter a SACCO ID to search this network"); return; } setLoading(true); setError(null); setPaymentMessage(null); try { const result = await api.discoveryTrips(saccoId, from, to); setTrips(result); setSelected(result[0] ?? null); setBooking(null); setCapacity(null); setQuote(null); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to search trips"); } finally { setLoading(false); } }
+  function selectTrip(trip: PassengerTripSummary) { if (selected?.id !== trip.id) { setBooking(null); setCapacity(null); setQuote(null); setPaymentMessage(null); } setSelected(trip); }
+  useEffect(() => {
+    if (!selected) return;
+    let active = true;
+    setCapacity(null);
+    setFromStage(selected.route.stages[0]?.id ?? "");
+    setToStage(selected.route.stages.at(-1)?.id ?? "");
+    void api.tripCapacity(saccoId, selected.id, { fromStageId: selected.route.stages[0]?.id, toStageId: selected.route.stages.at(-1)?.id })
+      .then(result => { if (active) setCapacity({ availableSeats: result.availableSeats, capacity: result.capacity }); })
+      .catch(cause => { if (active) setError(cause instanceof ApiClientError ? cause.message : "Unable to load seat availability"); });
+    return () => { active = false; };
+  }, [selected, saccoId]);
+  useEffect(() => {
+    if (!canQuote || !selected) { setQuote(null); return; }
+    let active = true;
+    setQuote(null);
+    setError(null);
+    void api.fareQuote(saccoId, selected.routeId, fromStage, toStage)
+      .then(result => { if (active) setQuote(result); })
+      .catch(cause => { if (active) setError(cause instanceof ApiClientError ? cause.message : "Unable to load the fare"); });
+    return () => { active = false; };
+  }, [canQuote, fromStage, toStage, selected, saccoId]);
+  async function reserve() { if (!selected || !canQuote || !quote?.currentFare) { setError("Choose valid pickup and destination stages with an active fare"); return; } setLoading(true); setError(null); setPaymentMessage(null); try { const result = await api.createBooking(saccoId, selected.id, { seats: 1, fromStageId: fromStage, toStageId: toStage, idempotencyKey: crypto.randomUUID() + crypto.randomUUID() }); setBooking({ reference: result.reference, id: result.id }); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to reserve this journey"); } finally { setLoading(false); } }
+  async function pay() { if (!selected || !booking || !phone) { setError("Enter the M-Pesa phone number used for payment"); return; } setLoading(true); setError(null); try { const result = await api.initiateMpesa(saccoId, selected.id, booking.id, phone, crypto.randomUUID() + crypto.randomUUID()); setPaymentMessage(result.status === "VERIFIED" ? "Demo checkout approved. Your booking is confirmed for this trip." : "Payment request sent. Your booking remains reserved while the callback confirms payment."); setError(null); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to start M-Pesa payment"); } finally { setLoading(false); } }
+  if (!user) return <main className="auth"><form className="login" onSubmit={login}><span className="logo">M</span><span className="kicker">MATATU OS · PASSENGER</span><h1>Your ride, with certainty.</h1><p>Search approved routes, see live capacity, and reserve your place.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button></form></main>;
+  return <div className="passenger-shell">
+    <div className="passenger-topbar">
+      <a className="passenger-brand" href="#top" aria-label="Matatu OS passenger home"><span>M</span> MATATU <strong>GO</strong></a>
+      <div className="passenger-topbar-actions">
+        <span className="network-badge"><span aria-hidden="true">●</span> {saccoId || "Choose a network"}</span>
+        <button className="signout" onClick={signOut}>Sign out</button>
+      </div>
+    </div>
+    <main className="app" id="top">
+      <section className="passenger-hero" aria-labelledby="passenger-title">
+        <span className="hero-eyebrow">YOUR JOURNEY, MADE SIMPLE</span>
+        <h1 id="passenger-title">Find your matatu</h1>
+        <p>Search current routes, compare live seat availability, and reserve your place.</p>
+        <form className="search" id="search-form" onSubmit={search}>
+          <label>From<input value={from} onChange={e => setFrom(e.target.value)} placeholder="Pickup stage" /></label><span className="arrow" aria-hidden="true">→</span>
+          <label>To<input value={to} onChange={e => setTo(e.target.value)} placeholder="Destination" /></label>
+          <label className="network">Network<input value={saccoId} onChange={e => setSaccoId(e.target.value)} placeholder="SACCO ID" /></label>
+          <button disabled={loading}>{loading ? "Searching…" : "Find rides"}</button>
+        </form>
+      </section>
+      <nav className="passenger-quick-actions" aria-label="Journey shortcuts">
+        <a className="quick-action-card" href="#search-form"><span className="quick-action-icon" aria-hidden="true">↗</span><strong>Plan a journey</strong><small>Choose pickup and destination</small></a>
+        <a className="quick-action-card" href="#available-rides"><span className="quick-action-icon" aria-hidden="true">≋</span><strong>Live rides</strong><small>See current trip availability</small></a>
+        <a className="quick-action-card" href="#booking-details"><span className="quick-action-icon" aria-hidden="true">▣</span><strong>Fare & seats</strong><small>Review your selected trip</small></a>
+        <a className="quick-action-card" href="#support"><span className="quick-action-icon" aria-hidden="true">?</span><strong>Booking help</strong><small>Holds, payment and confirmation</small></a>
+      </nav>
+      {error && <div className="error-box" role="alert">{error}</div>}
+      <section className="results" aria-label="Journey search results">
+        <div className="result-list" id="available-rides">
+          <div className="list-head"><div><span className="kicker">AVAILABLE NOW</span><h2>{trips.length} {trips.length === 1 ? "ride" : "rides"} found</h2></div><span className="fresh"><span aria-hidden="true">●</span> Server data</span></div>
+          {trips.length ? trips.map(trip => <button className={`ride ${selected?.id === trip.id ? "chosen" : ""}`} onClick={() => selectTrip(trip)} key={trip.id}><span className="ride-time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.route.name}</strong><small>{trip.vehicle.plateNumber} · {trip.vehicle.vehicleClass ? trip.vehicle.vehicleClass.replace("_", " ") : "Matatu"}{trip.vehicle.modelName ? ` (${trip.vehicle.modelName})` : ""} · {trip.driver.user.displayName}</small></span><span className={`ride-state ${trip.status.toLowerCase()}`}>{trip.status === "IN_TRANSIT" ? "On route" : trip.status === "BOARDING" ? "Boarding" : "Scheduled"}</span></button>) : <div className="empty">Search for a pickup and destination to see approved rides.</div>}
+        </div>
+        <aside className="booking" id="booking-details">
+          <span className="kicker">JOURNEY DETAILS</span>
+          {selected ? <>
+            <h2>{selected.route.origin} <span>→</span> {selected.route.destination}</h2>
+            <div className="availability"><strong>{capacity?.availableSeats ?? "—"}</strong><span>available seats<br /><small>of {capacity?.capacity ?? "—"}</small></span></div>
+            <label>Pickup stage<select value={fromStage} onChange={e => setFromStage(e.target.value)}>{stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
+            <label>Destination<select value={toStage} onChange={e => setToStage(e.target.value)}>{stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
+            <div className="fare"><span>Current fare</span><strong>{money(quote?.currentFare?.amountMinor, quote?.currentFare?.currency)}</strong><small>Today’s estimate: {money(quote?.dailyEstimate.minimumMinor, quote?.dailyEstimate.currency)} – {money(quote?.dailyEstimate.maximumMinor, quote?.dailyEstimate.currency)}</small></div>
+            {booking ? <div className="ticket"><span>HOLD CREATED</span><strong>{booking.reference}</strong><label>M-Pesa phone<input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" /></label><button onClick={() => void pay()} disabled={loading}>Pay with M-Pesa</button>{paymentMessage && <small className="success">{paymentMessage}</small>}<small>Payment confirmation will follow the verified provider callback.</small></div> : <button className="reserve" onClick={() => void reserve()} disabled={loading || !quote?.currentFare || !capacity?.availableSeats}>Reserve one seat</button>}
+          </> : <div className="empty">Choose a ride to see seats, fare and booking options.</div>}
+        </aside>
+      </section>
+      {saccoId.trim() && <section className="passenger-map-panel">
+        <Suspense fallback={<p role="status">Loading Leaflet map…</p>}>
+          <LiveLeafletMap
+            title="Buses in transit"
+            items={mapItems}
+            saccoId={saccoId.trim()}
+            apiBaseUrl={import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080"}
+            token={sessionStorage.getItem("matatu_passenger_token") ?? ""}
+            emptyMessage="No buses are currently reporting an in-transit location for this network."
+          />
+        </Suspense>
+        {trackingError && <p className="error-box" role="alert">Live tracking refresh failed: {trackingError}. Previously loaded positions remain marked by freshness.</p>}
+      </section>}
+      <p className="disclaimer">Availability is based on trip state, capacity and current data freshness—not GPS coordinates alone.</p>
+      <section className="support-panel" id="support" aria-labelledby="support-title">
+        <div className="support-heading"><span className="kicker">PREFERENCES & GUIDANCE</span><h2 id="support-title">Settings & help</h2></div>
+        <div className="support-settings"><label htmlFor="depth-mode">Interface depth</label><select id="depth-mode" value={depthMode} onChange={event => setDepthMode(event.currentTarget.value === "enhanced" ? "enhanced" : "standard")}><option value="standard">Standard</option><option value="enhanced">Enhanced 3D depth</option></select><p>Enhanced depth adds stronger layered surfaces. Reduced-motion preferences are respected.</p></div>
+        <div className="help-list">
+          <details><summary>How do I book a seat?</summary><p>Search for your pickup and destination, choose an available trip, review the fare, then reserve a seat. Your seat is held for up to 10 minutes while you pay; a hold is not yet a travel ticket.</p></details>
+          <details><summary>When is my booking confirmed?</summary><p>Wait until this app confirms your booking. An M-Pesa prompt or payment SMS by itself is not a confirmed ticket. Keep the booking reference shown on screen.</p></details>
+          <details><summary>M-Pesa says I paid, but my booking is still pending. What should I do?</summary><p>Do not pay again while the first payment is being checked. Keep your booking reference and M-Pesa receipt, then ask SACCO booking staff to check the payment. Never share your M-Pesa PIN or one-time code.</p></details>
+          <details><summary>How can I speak to someone?</summary><p>For help with a fare, seat, or payment, contact the SACCO through its official customer-service channel or visit its booking counter. This app does not currently offer live chat. Share your booking reference, but never your PIN or one-time code.</p></details>
+          <details><summary>What if seats or fares change?</summary><p>Capacity and fares are checked against current server data. If a request is declined, search again and choose another available trip.</p></details>
+          <details><summary>Can I see buses on a map?</summary><p>The map shows driver-reported GPS for in-transit buses in the selected SACCO. Updates arrive live when connected; positions older than 90 seconds are marked stale. A stale or missing position is not an ETA.</p></details>
+        </div>
+      </section>
+    </main>
+  </div>;
+}
+export default App;

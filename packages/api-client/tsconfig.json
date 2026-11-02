@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist", "lib": ["ES2022", "DOM"], "baseUrl": ".", "paths": { "@matatu/shared-types": ["../shared-types/dist/index.d.ts"] } },
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,187 @@
+import { Router } from "express";
+import { z } from "zod";
+import { prisma } from "../../db/prisma.js";
+import { HttpError } from "../../http/errors.js";
+import { routeParam, validate } from "../../http/validation.js";
+import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
+import { publishSaccoEvent } from "../../realtime/socket.js";
+import { isLocationFresh } from "./freshness.js";
+
+const locationSchema = z.object({
+  clientEventId: z.string().trim().min(8).max(128),
+  latitude: z.number().finite().gte(-90).lte(90),
+  longitude: z.number().finite().gte(-180).lte(180),
+  accuracyM: z.number().finite().positive().max(1000).optional(),
+  recordedAt: z.coerce.date().default(() => new Date())
+});
+
+const batchLocationSchema = z.object({
+  locations: z.array(locationSchema).min(1).max(100)
+});
+
+const MAX_FUTURE_MS = 5 * 60_000;
+
+export const trackingRouter: Router = Router({ mergeParams: true });
+
+trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRoles("DRIVER"), validate(locationSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    const tripId = routeParam(req, "tripId");
+    if (!saccoId || !tripId) throw new HttpError(400, "SACCO and trip IDs are required", "TRACKING_TARGET_REQUIRED");
+    const input = locationSchema.parse(req.body);
+    if (input.recordedAt.getTime() > Date.now() + MAX_FUTURE_MS) throw new HttpError(400, "GPS timestamp is too far in the future", "GPS_TIMESTAMP_INVALID");
+
+    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, status: true } });
+    if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
+    const driver = await prisma.driver.findUnique({ where: { userId: req.auth!.userId }, select: { id: true } });
+    if (!driver || driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
+    const existing = await prisma.tripLocation.findUnique({ where: { clientEventId: input.clientEventId } });
+    if (existing) {
+      if (existing.tripId !== tripId) throw new HttpError(409, "Client event ID was already used for another trip", "GPS_EVENT_REUSED");
+      res.status(200).json({ data: existing, idempotent: true });
+      return;
+    }
+    if (["COMPLETED", "CANCELLED"].includes(trip.status)) throw new HttpError(409, "GPS updates are not accepted for a finished trip", "TRIP_NOT_ACTIVE");
+
+    const latest = await prisma.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });
+    if (latest && input.recordedAt < latest.recordedAt) throw new HttpError(409, "GPS update is older than the latest accepted location", "GPS_UPDATE_OUT_OF_ORDER");
+    const { accuracyM, ...locationInput } = input;
+    const location = await prisma.tripLocation.create({ data: { tripId, ...locationInput, ...(accuracyM !== undefined ? { accuracyM } : {}) } });
+    publishSaccoEvent(String(saccoId), "tracking:location", { tripId, location, isFresh: isLocationFresh(location.recordedAt) }, String(tripId));
+    res.status(201).json({ data: location, idempotent: false });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Offline GPS breadcrumb batch upload (for vehicles emerging from cellular dead-zones)
+ */
+trackingRouter.post("/location/batch", authenticate, requireSaccoMembership, requireRoles("DRIVER"), validate(batchLocationSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    const tripId = routeParam(req, "tripId");
+    if (!saccoId || !tripId) throw new HttpError(400, "SACCO and trip IDs are required", "TRACKING_TARGET_REQUIRED");
+
+    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, status: true } });
+    if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
+    if (["COMPLETED", "CANCELLED"].includes(trip.status)) throw new HttpError(409, "GPS updates are not accepted for a finished trip", "TRIP_NOT_ACTIVE");
+
+    const driver = await prisma.driver.findUnique({ where: { userId: req.auth!.userId }, select: { id: true } });
+    if (!driver || driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
+
+    const { locations } = batchLocationSchema.parse(req.body);
+    const latestBeforeBatch = await prisma.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });
+
+    // Sort ascending by recordedAt so history is inserted in chronological sequence
+    const sorted = [...locations].sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+
+    let insertedCount = 0;
+    let latestInsertedLocation: any = null;
+
+    for (const item of sorted) {
+      if (item.recordedAt.getTime() > Date.now() + MAX_FUTURE_MS) continue;
+
+      const existing = await prisma.tripLocation.findUnique({ where: { clientEventId: item.clientEventId } });
+      if (existing) continue;
+
+      const { accuracyM, ...locationInput } = item;
+      const created = await prisma.tripLocation.create({
+        data: {
+          tripId,
+          ...locationInput,
+          ...(accuracyM !== undefined ? { accuracyM } : {})
+        }
+      });
+
+      insertedCount++;
+      latestInsertedLocation = created;
+    }
+
+    if (latestInsertedLocation && (!latestBeforeBatch || latestInsertedLocation.recordedAt > latestBeforeBatch.recordedAt)) {
+      publishSaccoEvent(String(saccoId), "tracking:location", {
+        tripId,
+        location: latestInsertedLocation,
+        isFresh: isLocationFresh(latestInsertedLocation.recordedAt)
+      }, String(tripId));
+    }
+
+    res.status(200).json({
+      data: {
+        tripId,
+        submittedCount: locations.length,
+        insertedCount,
+        latestLocation: latestInsertedLocation
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+trackingRouter.get("/location/latest", authenticate, requireSaccoMembership, async (req, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    const tripId = routeParam(req, "tripId");
+    if (!saccoId || !tripId) throw new HttpError(400, "SACCO and trip IDs are required", "TRACKING_TARGET_REQUIRED");
+    res.setHeader("Cache-Control", "no-store");
+    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, status: true } });
+    if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
+    const location = await prisma.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });
+    if (!location) return res.json({ data: { tripId, status: trip.status, location: null, isFresh: false } });
+    res.json({ data: { tripId, status: trip.status, location, isFresh: isLocationFresh(location.recordedAt), freshnessWindowSeconds: 90 } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Live fleet map radar for SACCO Admin: returns the latest known GPS location for all active trips.
+ * Includes driver contact details, so it is restricted to SACCO staff roles.
+ */
+trackingRouter.get("/fleet/radar", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");
+    res.setHeader("Cache-Control", "no-store");
+
+    const activeTrips = await prisma.trip.findMany({
+      where: {
+        saccoId,
+        status: { in: ["BOARDING", "IN_TRANSIT"] }
+      },
+      include: {
+        vehicle: { select: { fleetNumber: true, plateNumber: true, vehicleClass: true, modelName: true, capacity: true } },
+        driver: { include: { user: { select: { displayName: true, phone: true } } } },
+        route: { select: { name: true, origin: true, destination: true } },
+        locations: {
+          orderBy: { recordedAt: "desc" },
+          take: 1
+        }
+      }
+    });
+
+    const now = Date.now();
+    const radar = activeTrips.map((trip) => {
+      const latestLoc = trip.locations[0] ?? null;
+      const isFresh = latestLoc ? isLocationFresh(latestLoc.recordedAt, now) : false;
+      return {
+        tripId: trip.id,
+        status: trip.status,
+        scheduledAt: trip.scheduledAt.toISOString(),
+        route: trip.route,
+        vehicle: trip.vehicle,
+        driver: {
+          name: trip.driver.user.displayName,
+          phone: trip.driver.user.phone
+        },
+        location: latestLoc,
+        isFresh
+      };
+    });
+
+    res.json({ data: radar });
+  } catch (error) {
+    next(error);
+  }
+});

@@ -1,0 +1,443 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CREATOR
+  SACCO_ADMIN
+  DISPATCHER
+  CONDUCTOR
+  DRIVER
+  PASSENGER
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REMOVED
+}
+
+enum TripStatus {
+  SCHEDULED
+  BOARDING
+  IN_TRANSIT
+  COMPLETED
+  CANCELLED
+}
+
+enum BookingStatus {
+  HELD
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+}
+
+enum BookingSource {
+  ONLINE_APP
+  WALK_IN_CASH
+  STAGE_DESK
+}
+
+enum VehicleClass {
+  FOURTEEN_SEATER // Standard 14-seater Matatu (Nissan/Toyota HiAce)
+  MINIBUS // 25-33 seater (Coaster, Rosa, Isuzu FRR)
+  BUS // 40-67 seater (Scania, Isuzu FSR/MV, Hino)
+  SHUTTLE // 7-10 seater executive (Toyota Noah, Voxy, Alphard, Probox)
+}
+
+enum PaymentStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  REFUNDED
+}
+
+model User {
+  id           String           @id @default(cuid())
+  phone        String           @unique
+  displayName  String
+  passwordHash String
+  role         UserRole
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  memberships  Membership[]
+  sessions     Session[]
+  driver       Driver?
+  vehicleOwner VehicleOwner?
+  bookings     Booking[]
+  auditEvents  AuditEvent[]
+  incidents    IncidentReport[]
+  payouts      Payout[]
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt, expiresAt])
+}
+
+model Sacco {
+  id            String                 @id @default(cuid())
+  name          String
+  registration  String                 @unique
+  active        Boolean                @default(true)
+  createdAt     DateTime               @default(now())
+  memberships   Membership[]
+  vehicles      Vehicle[]
+  routes        Route[]
+  trips         Trip[]
+  revenueSplits RevenueSplitRule[]
+  ledgerEntries FinancialLedgerEntry[]
+  incidents     IncidentReport[]
+  payouts       Payout[]
+}
+
+model Membership {
+  id        String           @id @default(cuid())
+  userId    String
+  saccoId   String
+  status    MembershipStatus @default(INVITED)
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sacco     Sacco            @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, saccoId])
+  @@index([saccoId, status])
+}
+
+model Driver {
+  id          String          @id @default(cuid())
+  userId      String          @unique
+  licenseNo   String          @unique
+  verifiedAt  DateTime?
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assignments VehicleDriver[]
+  trips       Trip[]
+}
+
+model Vehicle {
+  id           String           @id @default(cuid())
+  saccoId      String
+  fleetNumber  String
+  plateNumber  String
+  capacity     Int
+  vehicleClass VehicleClass     @default(FOURTEEN_SEATER)
+  modelName    String?
+  ownerId      String?
+  active       Boolean          @default(true)
+  sacco        Sacco            @relation(fields: [saccoId], references: [id])
+  owner        VehicleOwner?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  assignments  VehicleDriver[]
+  trips        Trip[]
+  incidents    IncidentReport[]
+
+  @@unique([saccoId, fleetNumber])
+  @@unique([saccoId, plateNumber])
+}
+
+model VehicleDriver {
+  vehicleId  String
+  driverId   String
+  assignedAt DateTime @default(now())
+  vehicle    Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  driver     Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@id([vehicleId, driverId])
+}
+
+model Route {
+  id          String     @id @default(cuid())
+  saccoId     String
+  name        String
+  origin      String
+  destination String
+  active      Boolean    @default(true)
+  sacco       Sacco      @relation(fields: [saccoId], references: [id])
+  stages      Stage[]
+  fareRules   FareRule[]
+  trips       Trip[]
+}
+
+model Stage {
+  id            String     @id @default(cuid())
+  routeId       String
+  name          String
+  sequence      Int
+  latitude      Float?
+  longitude     Float?
+  route         Route      @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  fromFareRules FareRule[] @relation("FareFromStage")
+  toFareRules   FareRule[] @relation("FareToStage")
+
+  @@unique([routeId, sequence])
+}
+
+model FareRule {
+  id            String    @id @default(cuid())
+  routeId       String
+  fromStageId   String
+  toStageId     String
+  amountMinor   Int
+  currency      String    @default("KES")
+  daysOfWeek    Int[]
+  startMinute   Int       @default(0)
+  endMinute     Int       @default(1439)
+  effectiveFrom DateTime  @default(now())
+  effectiveTo   DateTime?
+  active        Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  route         Route     @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  fromStage     Stage     @relation("FareFromStage", fields: [fromStageId], references: [id], onDelete: Cascade)
+  toStage       Stage     @relation("FareToStage", fields: [toStageId], references: [id], onDelete: Cascade)
+
+  @@index([routeId, fromStageId, toStageId, active])
+  @@index([effectiveFrom, effectiveTo])
+}
+
+model Trip {
+  id          String           @id @default(cuid())
+  saccoId     String
+  routeId     String
+  vehicleId   String
+  driverId    String
+  status      TripStatus       @default(SCHEDULED)
+  scheduledAt DateTime
+  startedAt   DateTime?
+  completedAt DateTime?
+  sacco       Sacco            @relation(fields: [saccoId], references: [id])
+  route       Route            @relation(fields: [routeId], references: [id])
+  vehicle     Vehicle          @relation(fields: [vehicleId], references: [id])
+  driver      Driver           @relation(fields: [driverId], references: [id])
+  bookings    Booking[]
+  locations   TripLocation[]
+  incidents   IncidentReport[]
+
+  @@index([saccoId, status, scheduledAt])
+}
+
+model TripLocation {
+  id            String   @id @default(cuid())
+  tripId        String
+  clientEventId String   @unique
+  latitude      Float
+  longitude     Float
+  accuracyM     Float?
+  recordedAt    DateTime @default(now())
+  trip          Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@index([tripId, recordedAt])
+}
+
+model Booking {
+  id              String        @id @default(cuid())
+  reference       String        @unique
+  passengerId     String
+  tripId          String
+  seats           Int           @default(1)
+  idempotencyKey  String        @unique
+  fromStageId     String?
+  toStageId       String?
+  fareAmountMinor Int?
+  currency        String        @default("KES")
+  source          BookingSource @default(ONLINE_APP)
+  status          BookingStatus @default(HELD)
+  holdExpiresAt   DateTime?
+  createdAt       DateTime      @default(now())
+  confirmedAt     DateTime?
+  cancelledAt     DateTime?
+  passenger       User          @relation(fields: [passengerId], references: [id])
+  trip            Trip          @relation(fields: [tripId], references: [id])
+  payments        Payment[]
+
+  @@index([tripId, fromStageId, toStageId])
+  @@index([tripId, status, holdExpiresAt])
+}
+
+model Payment {
+  id                String                 @id @default(cuid())
+  bookingId         String
+  provider          String
+  providerRef       String?                @unique
+  idempotencyKey    String                 @unique
+  checkoutRequestId String?                @unique
+  merchantRequestId String?
+  phone             String?
+  amountMinor       Int
+  currency          String                 @default("KES")
+  status            PaymentStatus          @default(PENDING)
+  createdAt         DateTime               @default(now())
+  verifiedAt        DateTime?
+  requestedAt       DateTime               @default(now())
+  refundedAt        DateTime?
+  booking           Booking                @relation(fields: [bookingId], references: [id])
+  events            PaymentEvent[]
+  ledgerEntries     FinancialLedgerEntry[]
+
+  @@index([bookingId, status])
+}
+
+model PaymentEvent {
+  id              String   @id @default(cuid())
+  paymentId       String?
+  provider        String
+  providerEventId String   @unique
+  eventType       String
+  payload         Json
+  receivedAt      DateTime @default(now())
+  payment         Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([paymentId, receivedAt])
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  REPORTED
+  INVESTIGATING
+  RESOLVED
+  DISMISSED
+}
+
+enum LedgerAccountType {
+  SACCO_REVENUE_SHARE
+  VEHICLE_OWNER_PAYOUT
+  DRIVER_DAILY_ALLOWANCE
+  PLATFORM_FEE
+}
+
+enum PayoutStatus {
+  PENDING
+  PAID
+  FAILED
+  RECONCILIATION_REQUIRED
+}
+
+enum PayoutMode {
+  LIVE
+  SIMULATED
+}
+
+model Payout {
+  id                       String                @id @default(cuid())
+  saccoId                  String
+  requestedById            String?
+  provider                 String                @default("MPESA_B2C")
+  mode                     PayoutMode
+  accountType              LedgerAccountType
+  phone                    String
+  amountMinor              Int
+  currency                 String                @default("KES")
+  remarks                  String
+  status                   PayoutStatus          @default(PENDING)
+  idempotencyKey           String                @unique
+  conversationId           String?               @unique
+  originatorConversationId String?               @unique
+  providerRef              String?               @unique
+  resultCode               Int?
+  resultDescription        String?
+  requestedAt              DateTime              @default(now())
+  completedAt              DateTime?
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+  sacco                    Sacco                 @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+  requestedBy              User?                 @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  ledgerEntry              FinancialLedgerEntry?
+
+  @@index([saccoId, status, requestedAt])
+}
+
+model VehicleOwner {
+  id          String    @id @default(cuid())
+  userId      String    @unique
+  nationalId  String    @unique
+  bankAccount String?
+  mpesaNumber String?
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vehicles    Vehicle[]
+  createdAt   DateTime  @default(now())
+}
+
+model RevenueSplitRule {
+  id                 String   @id @default(cuid())
+  saccoId            String
+  saccoFeePercent    Float    @default(10.0) // SACCO management levy %
+  platformFeePercent Float    @default(2.5) // Platform software fee %
+  ownerSharePercent  Float    @default(87.5) // Remainder to matatu vehicle owner
+  active             Boolean  @default(true)
+  sacco              Sacco    @relation(fields: [saccoId], references: [id])
+  createdAt          DateTime @default(now())
+
+  @@unique([saccoId, active])
+}
+
+model FinancialLedgerEntry {
+  id            String            @id @default(cuid())
+  saccoId       String
+  tripId        String?
+  paymentId     String?
+  payoutId      String?           @unique
+  accountType   LedgerAccountType
+  beneficiaryId String? // ID of User / SACCO receiving funds
+  amountMinor   Int
+  currency      String            @default("KES")
+  reference     String
+  createdAt     DateTime          @default(now())
+  sacco         Sacco             @relation(fields: [saccoId], references: [id])
+  payment       Payment?          @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  payout        Payout?           @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+
+  @@index([saccoId, accountType, createdAt])
+}
+
+model IncidentReport {
+  id          String           @id @default(cuid())
+  saccoId     String
+  tripId      String?
+  vehicleId   String?
+  reporterId  String?
+  category    String // ACCIDENT, BREAKDOWN, OVER_SPEEDING, POLICE_STOPPAGE, PASSENGER_DISPUTE
+  severity    IncidentSeverity @default(MEDIUM)
+  status      IncidentStatus   @default(REPORTED)
+  description String
+  latitude    Float?
+  longitude   Float?
+  resolvedAt  DateTime?
+  resolution  String?
+  createdAt   DateTime         @default(now())
+  sacco       Sacco            @relation(fields: [saccoId], references: [id])
+  trip        Trip?            @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  vehicle     Vehicle?         @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  reporter    User?            @relation(fields: [reporterId], references: [id], onDelete: SetNull)
+
+  @@index([saccoId, status, severity])
+}
+
+model AuditEvent {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+  actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId, createdAt])
+}
