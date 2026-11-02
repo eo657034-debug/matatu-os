@@ -152,6 +152,8 @@ function App() {
               apiBaseUrl={import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080"}
               token={sessionStorage.getItem("matatu_access_token") ?? ""}
               emptyMessage="No active fleet trips are currently reporting GPS."
+              tileUrl={import.meta.env.VITE_MAP_TILE_URL}
+              tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
             />
           </Suspense>
           {mapError && <p className="error" role="alert">GPS refresh failed: {mapError}. Showing the last known positions where available.</p>}

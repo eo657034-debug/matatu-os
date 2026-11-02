@@ -20,10 +20,15 @@ interface LiveLeafletMapProps {
   apiBaseUrl: string;
   token?: string;
   emptyMessage?: string;
+  tileUrl?: string | undefined;
+  tileAttribution?: string | undefined;
 }
 
 const defaultCenter: [number, number] = [-1.2864, 36.8172];
 const freshnessWindowMs = 90_000;
+// Public OpenStreetMap tiles are for local development only; production must set VITE_MAP_TILE_URL.
+const defaultTileUrl = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+const defaultTileAttribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 
 function MapViewport({ items }: { items: LiveTripMapItem[] }) {
   const map = useMap();
@@ -46,7 +51,7 @@ function MapViewport({ items }: { items: LiveTripMapItem[] }) {
   return null;
 }
 
-export function LiveLeafletMap({ title, items, saccoId, apiBaseUrl, token, emptyMessage }: LiveLeafletMapProps) {
+export function LiveLeafletMap({ title, items, saccoId, apiBaseUrl, token, emptyMessage, tileUrl, tileAttribution }: LiveLeafletMapProps) {
   const [trackedItems, setTrackedItems] = useState(items);
   const [connection, setConnection] = useState<"connecting" | "live" | "reconnecting" | "unavailable" | "waiting">("connecting");
   const [now, setNow] = useState(Date.now);
@@ -138,8 +143,8 @@ export function LiveLeafletMap({ title, items, saccoId, apiBaseUrl, token, empty
         aria-label={`${title} map`}
       >
         <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          attribution={tileAttribution?.trim() || defaultTileAttribution}
+          url={tileUrl?.trim() || defaultTileUrl}
         />
         <MapViewport items={trackedItems} />
         {locations.map(({ item, location, fresh }) => location ? <CircleMarker
@@ -158,7 +163,7 @@ export function LiveLeafletMap({ title, items, saccoId, apiBaseUrl, token, empty
       {trackedItems.length === 0 && <p className="live-map-empty">{emptyMessage ?? "No buses are currently reporting an in-transit location."}</p>}
       {trackedItems.length > 0 && locatedCount === 0 && <p className="live-map-empty">No GPS coordinates have been reported yet. The map will place buses only after a real driver report arrives.</p>}
       <p className="live-map-footnote">
-        Bus locations are driver-reported and may be delayed. Map tiles © OpenStreetMap contributors.
+        Bus locations are driver-reported and may be delayed.
       </p>
     </div>
   </section>;

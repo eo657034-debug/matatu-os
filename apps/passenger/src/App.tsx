@@ -136,6 +136,8 @@ function App() {
             apiBaseUrl={import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080"}
             token={sessionStorage.getItem("matatu_passenger_token") ?? ""}
             emptyMessage="No buses are currently reporting an in-transit location for this network."
+            tileUrl={import.meta.env.VITE_MAP_TILE_URL}
+            tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
           />
         </Suspense>
         {trackingError && <p className="error-box" role="alert">Live tracking refresh failed: {trackingError}. Previously loaded positions remain marked by freshness.</p>}

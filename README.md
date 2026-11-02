@@ -102,7 +102,7 @@ The stable API is mounted at `/api/v1`; the same role-oriented route groups are 
 
 The Prisma schema and checked-in migrations are under `prisma/`. The repository cannot establish whether a particular database has applied them. Before changing any non-disposable database, inspect its state with `pnpm exec prisma migrate status --schema prisma/schema.prisma` and review the migration SQL. Do not reset or seed a shared/production database.
 
-The browser maps use Leaflet and OpenStreetMap tiles (with visible attribution). Passenger location access is authenticated and limited to in-transit trips; the response excludes driver contact details. GPS markers are driver-reported, and positions older than 90 seconds are stale—not a route trace or ETA. OpenStreetMap's public tile service is suitable for development and light use; production deployments with significant traffic should select a tile provider/service appropriate to their usage and terms.
+The browser maps use Leaflet with configurable tile sources. Leave `VITE_MAP_TILE_URL` and `VITE_MAP_TILE_ATTRIBUTION` blank locally to use OpenStreetMap's public tiles (with visible attribution); production deployments must set both to a licensed tile service appropriate to their usage and terms. Passenger location access is authenticated and limited to in-transit trips; the response excludes driver contact details. GPS markers are driver-reported, and positions older than 90 seconds are stale—not a route trace or ETA.
 
 ## Payment and production limits
 
