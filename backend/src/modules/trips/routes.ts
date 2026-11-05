@@ -6,6 +6,8 @@ import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
 import { recordAudit } from "../audit/audit.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
+import { computeTripProgress } from "../operations/progress.js";
+import { verifyBoardingToken } from "../bookings/boardingPass.js";
 
 const createTripSchema = z.object({
   routeId: z.string().min(1),
@@ -15,6 +17,10 @@ const createTripSchema = z.object({
 });
 
 const statusSchema = z.object({ status: z.enum(["BOARDING", "IN_TRANSIT", "COMPLETED", "CANCELLED"]) });
+const boardingVerifySchema = z.object({
+  token: z.string().trim().min(10).max(512),
+  seatNumbers: z.array(z.number().int().min(1).max(200)).max(20).optional()
+});
 const transitions: Record<string, string[]> = {
   SCHEDULED: ["BOARDING", "CANCELLED"],
   BOARDING: ["IN_TRANSIT", "CANCELLED"],
@@ -94,6 +100,156 @@ tripsRouter.patch("/:tripId/status", authenticate, requireSaccoMembership, requi
   }
 });
 
+tripsRouter.get("/:tripId/progress", authenticate, requireSaccoMembership, async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    const tripId = routeParam(req, "tripId");
+    if (!saccoId || !tripId) throw new HttpError(400, "SACCO and trip IDs are required", "TRIP_ID_REQUIRED");
+    res.setHeader("Cache-Control", "no-store");
+    const trip = await prisma.trip.findFirst({
+      where: { id: tripId, saccoId },
+      select: {
+        id: true,
+        status: true,
+        scheduledAt: true,
+        startedAt: true,
+        route: { select: { stages: { select: { id: true, name: true, sequence: true, latitude: true, longitude: true }, orderBy: { sequence: "asc" } } } },
+        locations: { select: { latitude: true, longitude: true, recordedAt: true }, orderBy: { recordedAt: "desc" }, take: 2 }
+      }
+    });
+    if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
+    const [latest, previous] = trip.locations;
+    const progress = computeTripProgress({
+      tripId: trip.id,
+      status: trip.status,
+      scheduledAt: trip.scheduledAt,
+      startedAt: trip.startedAt,
+      stages: trip.route.stages,
+      latestLocation: latest ?? null,
+      previousLocation: previous ?? null
+    });
+    res.json({ data: progress });
+  } catch (error) {
+    next(error);
+  }
+});
+
+tripsRouter.post("/:tripId/boarding/verify", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER", "CONDUCTOR"), validate(boardingVerifySchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    const tripId = routeParam(req, "tripId");
+    if (!saccoId || !tripId || !req.auth) throw new HttpError(400, "SACCO and trip IDs are required", "TRIP_ID_REQUIRED");
+    const input = boardingVerifySchema.parse(req.body);
+
+    const token = verifyBoardingToken(input.token);
+    if (!token) throw new HttpError(400, "Boarding code is invalid or was not issued by this system", "BOARDING_PASS_INVALID");
+    if (token.tripId !== tripId) throw new HttpError(409, "This boarding pass belongs to a different trip", "BOARDING_PASS_TRIP_MISMATCH");
+
+    const trip = await prisma.trip.findFirst({
+      where: { id: tripId, saccoId },
+      select: { id: true, status: true, route: { select: { stages: { select: { id: true, name: true, sequence: true }, orderBy: { sequence: "asc" } } } } }
+    });
+    if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
+    if (trip.status !== "BOARDING") throw new HttpError(409, "Boarding can be verified only while the trip is boarding", "TRIP_NOT_BOARDING");
+
+    const pass = await prisma.boardingPass.findUnique({
+      where: { bookingId: token.bookingId },
+      include: {
+        booking: {
+          select: {
+            id: true,
+            reference: true,
+            status: true,
+            seats: true,
+            fromStageId: true,
+            toStageId: true,
+            passenger: { select: { displayName: true } },
+            assignedSeats: { orderBy: { seatNumber: "asc" } }
+          }
+        }
+      }
+    });
+    if (!pass || pass.tripId !== tripId) throw new HttpError(404, "Boarding pass not found for this trip", "BOARDING_PASS_NOT_FOUND");
+    if (pass.status === "REVOKED") throw new HttpError(409, "This boarding pass was revoked", "BOARDING_PASS_REVOKED");
+    if (pass.booking.status !== "CONFIRMED") throw new HttpError(409, "This booking is not confirmed", "BOOKING_NOT_CONFIRMED");
+
+    const stagesById = new Map(trip.route.stages.map((stage) => [stage.id, stage.name]));
+    const assignedNumbers = pass.booking.assignedSeats.map((seat) => seat.seatNumber);
+    const alreadyBoardedSeats = pass.booking.assignedSeats.filter((seat) => seat.boardedAt !== null).map((seat) => seat.seatNumber);
+    const requestedSeats = input.seatNumbers ?? assignedNumbers;
+    if (requestedSeats.some((seatNumber) => !assignedNumbers.includes(seatNumber))) {
+      throw new HttpError(409, "One or more scanned seats do not belong to this booking", "BOARDING_SEAT_MISMATCH");
+    }
+
+    if (pass.status === "USED") {
+      return res.json({
+        data: {
+          tripId,
+          bookingId: pass.booking.id,
+          bookingReference: pass.booking.reference,
+          passengerName: pass.booking.passenger.displayName,
+          seatNumbers: assignedNumbers,
+          fromStage: pass.booking.fromStageId ? (stagesById.get(pass.booking.fromStageId) ?? "Unknown") : "Route origin",
+          toStage: pass.booking.toStageId ? (stagesById.get(pass.booking.toStageId) ?? "Unknown") : "Route destination",
+          boardedAt: (pass.usedAt ?? new Date()).toISOString(),
+          alreadyBoarded: true
+        }
+      });
+    }
+
+    const now = new Date();
+    const boarded = await prisma.$transaction(async (tx: any) => {
+      const claim = await (tx as any).boardingPass.updateMany({ where: { bookingId: pass.bookingId, status: "ACTIVE" }, data: { status: "USED", usedAt: now, usedByUserId: req.auth!.userId } });
+      if (claim.count !== 1) return false;
+      await (tx as any).bookingSeat.updateMany({
+        where: { bookingId: pass.bookingId, seatNumber: { in: requestedSeats }, boardedAt: null },
+        data: { boardedAt: now, boardedByUserId: req.auth!.userId, boardingStageId: pass.booking.fromStageId }
+      });
+      await recordAudit({
+        actorId: req.auth!.userId,
+        action: "BOARDING_VERIFIED",
+        entity: "Booking",
+        entityId: pass.bookingId,
+        metadata: { saccoId, tripId, reference: pass.booking.reference, seatNumbers: requestedSeats, alreadyBoardedSeats, actorRole: req.auth!.role }
+      }, tx);
+      return true;
+    });
+
+    if (!boarded) {
+      return res.json({
+        data: {
+          tripId,
+          bookingId: pass.booking.id,
+          bookingReference: pass.booking.reference,
+          passengerName: pass.booking.passenger.displayName,
+          seatNumbers: assignedNumbers,
+          fromStage: pass.booking.fromStageId ? (stagesById.get(pass.booking.fromStageId) ?? "Unknown") : "Route origin",
+          toStage: pass.booking.toStageId ? (stagesById.get(pass.booking.toStageId) ?? "Unknown") : "Route destination",
+          boardedAt: now.toISOString(),
+          alreadyBoarded: true
+        }
+      });
+    }
+
+    publishSaccoEvent(saccoId, "boarding:verified", { tripId, bookingId: pass.bookingId, seatNumbers: requestedSeats }, tripId);
+    res.json({
+      data: {
+        tripId,
+        bookingId: pass.booking.id,
+        bookingReference: pass.booking.reference,
+        passengerName: pass.booking.passenger.displayName,
+        seatNumbers: requestedSeats,
+        fromStage: pass.booking.fromStageId ? (stagesById.get(pass.booking.fromStageId) ?? "Unknown") : "Route origin",
+        toStage: pass.booking.toStageId ? (stagesById.get(pass.booking.toStageId) ?? "Unknown") : "Route destination",
+        boardedAt: now.toISOString(),
+        alreadyBoarded: false
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /**
  * Manifest endpoint (NTSA passenger compliance & stage clearance)
  * Returns the list of confirmed passengers, boarding/alighting stages, and references.
@@ -113,7 +269,8 @@ tripsRouter.get("/:tripId/manifest", authenticate, requireSaccoMembership, requi
         bookings: {
           where: { status: "CONFIRMED" },
           include: {
-            passenger: { select: { id: true, displayName: true, phone: true } }
+            passenger: { select: { id: true, displayName: true, phone: true } },
+            assignedSeats: { orderBy: { seatNumber: "asc" } }
           },
           orderBy: { createdAt: "asc" }
         }
@@ -124,20 +281,29 @@ tripsRouter.get("/:tripId/manifest", authenticate, requireSaccoMembership, requi
 
     const stagesById = new Map(trip.route.stages.map((s) => [s.id, s.name]));
 
-    const passengers = trip.bookings.map((booking) => ({
-      bookingReference: booking.reference,
-      passengerName: booking.passenger.displayName,
-      passengerPhone: booking.passenger.phone,
-      seats: booking.seats,
-      fromStage: booking.fromStageId ? (stagesById.get(booking.fromStageId) ?? "Unknown") : trip.route.origin,
-      toStage: booking.toStageId ? (stagesById.get(booking.toStageId) ?? "Unknown") : trip.route.destination,
-      source: booking.source,
-      fareAmountMinor: booking.fareAmountMinor,
-      currency: booking.currency,
-      confirmedAt: booking.confirmedAt?.toISOString() ?? null
-    }));
+    const passengers = trip.bookings.map((booking) => {
+      const boarded = booking.assignedSeats.filter((seat) => seat.boardedAt !== null);
+      const boardingStatus = boarded.length === 0 ? "NOT_BOARDED" : boarded.length >= booking.assignedSeats.length ? "BOARDED" : "PARTIAL";
+      return {
+        bookingReference: booking.reference,
+        passengerName: booking.passenger.displayName,
+        passengerPhone: booking.passenger.phone,
+        seats: booking.seats,
+        seatNumbers: booking.assignedSeats.map((seat) => seat.seatNumber),
+        boardedSeatNumbers: boarded.map((seat) => seat.seatNumber),
+        boardingStatus,
+        boardedAt: boarded.length > 0 ? (boarded[boarded.length - 1]?.boardedAt?.toISOString() ?? null) : null,
+        fromStage: booking.fromStageId ? (stagesById.get(booking.fromStageId) ?? "Unknown") : trip.route.origin,
+        toStage: booking.toStageId ? (stagesById.get(booking.toStageId) ?? "Unknown") : trip.route.destination,
+        source: booking.source,
+        fareAmountMinor: booking.fareAmountMinor,
+        currency: booking.currency,
+        confirmedAt: booking.confirmedAt?.toISOString() ?? null
+      };
+    });
 
     const totalSeatsBooked = passengers.reduce((sum, p) => sum + p.seats, 0);
+    const totalBoardedSeats = passengers.reduce((sum, p) => sum + p.boardedSeatNumbers.length, 0);
     const totalCollectedMinor = passengers.reduce((sum, p) => sum + (p.fareAmountMinor ?? 0), 0);
     const currencies = [...new Set(passengers.map((p) => p.currency).filter(Boolean))];
 
@@ -165,6 +331,7 @@ tripsRouter.get("/:tripId/manifest", authenticate, requireSaccoMembership, requi
         summary: {
           totalPassengers: passengers.length,
           totalSeatsBooked,
+          totalBoardedSeats,
           capacity: trip.vehicle.capacity,
           totalCollectedMinor,
           currency: currencies.length === 1 ? currencies[0] : null

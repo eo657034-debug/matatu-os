@@ -119,13 +119,13 @@ async function seed() {
   });
   const fromStage = await seedClient.stage.upsert({
     where: { routeId_sequence: { routeId: route.id, sequence: 1 } },
-    create: { routeId: route.id, name: "Nairobi CBD", sequence: 1 },
-    update: { name: "Nairobi CBD" }
+    create: { routeId: route.id, name: "Nairobi CBD", sequence: 1, latitude: -1.2921, longitude: 36.8219 },
+    update: { name: "Nairobi CBD", latitude: -1.2921, longitude: 36.8219 }
   });
   const toStage = await seedClient.stage.upsert({
     where: { routeId_sequence: { routeId: route.id, sequence: 2 } },
-    create: { routeId: route.id, name: "Thika Town", sequence: 2 },
-    update: { name: "Thika Town" }
+    create: { routeId: route.id, name: "Thika Town", sequence: 2, latitude: -1.0333, longitude: 37.0693 },
+    update: { name: "Thika Town", latitude: -1.0333, longitude: 37.0693 }
   });
   const fare = await seedClient.fareRule.findFirst({
     where: { routeId: route.id, fromStageId: fromStage.id, toStageId: toStage.id, active: true }

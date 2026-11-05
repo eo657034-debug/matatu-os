@@ -60,12 +60,103 @@ export interface BookingSummary {
   fareAmountMinor: number | null;
   currency: string;
   confirmedAt?: string | null;
+  seatNumbers?: number[];
 }
+
+export type TripSeatStatus = "AVAILABLE" | "OCCUPIED";
+export interface TripSeatMap {
+  tripId: string;
+  capacity: number;
+  fromStageId: string;
+  toStageId: string;
+  asOf: string;
+  seats: Array<{ seatNumber: number; status: TripSeatStatus }>;
+  availableSeatNumbers: number[];
+  occupiedSeatNumbers: number[];
+  availableSeats: number;
+  unassignedSeats: number;
+}
+
+export type BoardingPassStatus = "ACTIVE" | "USED" | "REVOKED";
+export type RefundStatus = "REQUESTED" | "APPROVED" | "REJECTED" | "PAID";
+export type RefundPolicy = "FULL" | "HALF" | "NONE";
+
+export interface BoardingPassSummary {
+  status: BoardingPassStatus;
+  issuedAt: string;
+  usedAt: string | null;
+  usedByUserId: string | null;
+  token: string;
+}
+
+export interface BookingSeatAssignment {
+  seatNumber: number;
+  boardedAt: string | null;
+  boardingStageId: string | null;
+}
+
+export interface BookingRefundSummary {
+  id: string;
+  status: RefundStatus;
+  amountMinor: number;
+  currency: string;
+  policy: RefundPolicy;
+  reason: string | null;
+  requestedAt: string;
+  reviewedAt: string | null;
+  paidAt: string | null;
+}
+
+export interface RefundRequestResult {
+  refund: BookingRefundSummary;
+  explanation: string;
+}
+
+export interface RefundQueueItem extends BookingRefundSummary {
+  bookingId: string;
+  tripId: string;
+  bookingReference: string;
+  passengerName: string;
+  routeName: string;
+  departureAt: string;
+}
+
+export interface BookingDetail extends BookingSummary {
+  fromStageId: string | null;
+  toStageId: string | null;
+  trip: {
+    id: string;
+    status: TripStatus;
+    scheduledAt: string;
+    route: { id: string; name: string; origin: string; destination: string };
+    vehicle: { fleetNumber: string; plateNumber: string };
+  };
+  seatAssignments: BookingSeatAssignment[];
+  boardingPass: BoardingPassSummary | null;
+  refunds: BookingRefundSummary[];
+}
+
+export interface BoardingVerification {
+  tripId: string;
+  bookingId: string;
+  bookingReference: string;
+  passengerName: string;
+  seatNumbers: number[];
+  fromStage: string;
+  toStage: string;
+  boardedAt: string;
+  alreadyBoarded: boolean;
+}
+
 export interface PassengerManifestItem {
   bookingReference: string;
   passengerName: string;
   passengerPhone: string;
   seats: number;
+  seatNumbers: number[];
+  boardedSeatNumbers: number[];
+  boardingStatus: "NOT_BOARDED" | "PARTIAL" | "BOARDED";
+  boardedAt: string | null;
   fromStage: string;
   toStage: string;
   source: BookingSource;
@@ -82,7 +173,7 @@ export interface TripManifest {
   route: { id: string; name: string; origin: string; destination: string };
   vehicle: { plateNumber: string; fleetNumber: string; capacity: number };
   driver: { name: string; phone: string };
-  summary: { totalPassengers: number; totalSeatsBooked: number; capacity: number; totalCollectedMinor: number; currency: string | null };
+  summary: { totalPassengers: number; totalSeatsBooked: number; totalBoardedSeats: number; capacity: number; totalCollectedMinor: number; currency: string | null };
   passengers: PassengerManifestItem[];
 }
 
@@ -184,6 +275,7 @@ export interface FleetRadarItem {
   driver: { name: string; phone: string };
   location: TripLocation | null;
   isFresh: boolean;
+  progress: TripProgress;
 }
 
 export interface PublicTripTrackingItem {
@@ -193,9 +285,120 @@ export interface PublicTripTrackingItem {
   vehicle: { fleetNumber: string; plateNumber: string };
   location: { latitude: number; longitude: number; recordedAt: string } | null;
   isFresh: boolean;
+  progress: TripProgress;
 }
 
 export interface PaymentSummary { id: string; bookingId: string; provider: string; status: PaymentStatus; amountMinor: number; currency: string; checkoutRequestId?: string | null; }
+
+export type TripProgressBasis = "GPS" | "TRIP_STATE" | "UNAVAILABLE";
+export type ScheduleStatus = "EARLY" | "ON_TIME" | "LATE" | "UNKNOWN";
+
+export interface TripProgressStage {
+  id: string;
+  name: string;
+  sequence: number;
+  distanceKm: number | null;
+  etaMinutes: number | null;
+  etaAt: string | null;
+}
+
+export interface TripProgress {
+  tripId: string;
+  status: TripStatus;
+  basis: TripProgressBasis;
+  computedAt: string;
+  progressPercent: number | null;
+  travelledKm: number | null;
+  remainingKm: number | null;
+  speedKph: number | null;
+  scheduleStatus: ScheduleStatus;
+  startDelayMinutes: number | null;
+  nextStage: TripProgressStage | null;
+  destinationEtaMinutes: number | null;
+  destinationEtaAt: string | null;
+  upcomingStages: TripProgressStage[];
+  message: string;
+}
+
+export type OperationsAlertSeverity = "CRITICAL" | "WARNING" | "INFO";
+export type OperationsAlertCode =
+  | "STALE_GPS"
+  | "TRIP_NOT_STARTED"
+  | "TRIP_LONG_RUNNING"
+  | "UNRESOLVED_INCIDENT"
+  | "PAYOUT_RECONCILIATION"
+  | "UNMATCHED_PAYMENT"
+  | "ROUTE_WITHOUT_FARE"
+  | "VEHICLE_WITHOUT_DRIVER";
+
+export interface OperationsAlert {
+  id: string;
+  code: OperationsAlertCode;
+  severity: OperationsAlertSeverity;
+  title: string;
+  detail: string;
+  entityType: "TRIP" | "INCIDENT" | "PAYOUT" | "PAYMENT" | "ROUTE" | "VEHICLE";
+  entityId: string;
+  tripId: string | null;
+  createdAt: string;
+  actionLabel: string;
+  actionTarget: string;
+}
+
+export interface OperationsAlertsResponse {
+  generatedAt: string;
+  counts: { critical: number; warning: number; info: number; total: number };
+  alerts: OperationsAlert[];
+}
+
+export interface OperationsRange {
+  from: string;
+  to: string;
+  timeZone: "Africa/Nairobi";
+  days: number;
+}
+
+export interface OperationsKpiSummary {
+  trips: { total: number; scheduled: number; active: number; completed: number; cancelled: number };
+  onTimeStarts: { measured: number; onTime: number; percentage: number | null };
+  bookings: { confirmed: number; held: number; cancelled: number; expired: number; seatsSold: number; onlineSeats: number; walkInSeats: number };
+  revenue: { verifiedMinor: number; cashMinor: number; mpesaMinor: number; currency: string | null };
+  occupancy: { seatsOffered: number; seatsSold: number; percentage: number | null };
+  passengers: { unique: number };
+  incidents: { open: number; critical: number };
+}
+
+export interface RoutePerformanceRow {
+  routeId: string;
+  routeName: string;
+  trips: number;
+  completed: number;
+  seatsSold: number;
+  revenueMinor: number;
+  currency: string | null;
+  occupancyPercentage: number | null;
+  onTimePercentage: number | null;
+  averageStartDelayMinutes: number | null;
+}
+
+export interface DailyOperationsRow {
+  date: string;
+  trips: number;
+  completed: number;
+  seatsSold: number;
+  revenueMinor: number;
+  currency: string | null;
+}
+
+export interface OperationsAnalytics {
+  range: OperationsRange;
+  generatedAt: string;
+  summary: OperationsKpiSummary;
+  byRoute: RoutePerformanceRow[];
+  daily: DailyOperationsRow[];
+}
+
+export type OperationsExportDataset = "summary" | "routes" | "daily" | "alerts";
 
 export interface ApiError { code: string; message: string; }
 export interface ApiEnvelope<T> { data: T; requestId?: string; }

@@ -6,6 +6,7 @@ import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
 import { isLocationFresh } from "./freshness.js";
+import { computeTripProgress } from "../operations/progress.js";
 
 const locationSchema = z.object({
   clientEventId: z.string().trim().min(8).max(128),
@@ -153,30 +154,48 @@ trackingRouter.get("/fleet/radar", authenticate, requireSaccoMembership, require
       include: {
         vehicle: { select: { fleetNumber: true, plateNumber: true, vehicleClass: true, modelName: true, capacity: true } },
         driver: { include: { user: { select: { displayName: true, phone: true } } } },
-        route: { select: { name: true, origin: true, destination: true } },
+        route: {
+          select: {
+            name: true,
+            origin: true,
+            destination: true,
+            stages: { select: { id: true, name: true, sequence: true, latitude: true, longitude: true }, orderBy: { sequence: "asc" } }
+          }
+        },
         locations: {
           orderBy: { recordedAt: "desc" },
-          take: 1
+          take: 2
         }
       }
     });
 
     const now = Date.now();
     const radar = activeTrips.map((trip) => {
-      const latestLoc = trip.locations[0] ?? null;
-      const isFresh = latestLoc ? isLocationFresh(latestLoc.recordedAt, now) : false;
+      const [latestLoc, previousLoc] = trip.locations;
+      const latest = latestLoc ?? null;
+      const isFresh = latest ? isLocationFresh(latest.recordedAt, now) : false;
+      const { stages, ...route } = trip.route;
       return {
         tripId: trip.id,
         status: trip.status,
         scheduledAt: trip.scheduledAt.toISOString(),
-        route: trip.route,
+        route,
         vehicle: trip.vehicle,
         driver: {
           name: trip.driver.user.displayName,
           phone: trip.driver.user.phone
         },
-        location: latestLoc,
-        isFresh
+        location: latest,
+        isFresh,
+        progress: computeTripProgress({
+          tripId: trip.id,
+          status: trip.status,
+          scheduledAt: trip.scheduledAt,
+          startedAt: trip.startedAt,
+          stages,
+          latestLocation: latest,
+          previousLocation: previousLoc ?? null
+        })
       };
     });
 

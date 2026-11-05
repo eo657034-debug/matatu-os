@@ -1,23 +1,49 @@
-import type { ApiEnvelope, BookingSummary, CapacitySummary, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, PassengerTripSummary, PaymentSummary, PayoutRequestResponse, PayoutSummary, PublicTripTrackingItem, RouteSummary, SaccoOperationsSummary, SaccoSummary, TripLocation, TripManifest, TripSummary, UserSummary, VehicleClass, VehicleSummary } from "@matatu/shared-types";
+import type { ApiEnvelope, BoardingPassSummary, BoardingVerification, BookingDetail, BookingRefundSummary, BookingSummary, CapacitySummary, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PassengerTripSummary, PaymentSummary, PayoutRequestResponse, PayoutSummary, PublicTripTrackingItem, RefundQueueItem, RefundRequestResult, RouteSummary, SaccoOperationsSummary, SaccoSummary, TripLocation, TripManifest, TripProgress, TripSeatMap, TripSummary, UserSummary, VehicleClass, VehicleSummary } from "@matatu/shared-types";
 
 export class ApiClientError extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly requestId?: string,
+    public readonly retryable = false
+  ) {
     super(message);
     this.name = "ApiClientError";
   }
 }
 
-export interface ApiClientOptions { baseUrl: string; fetcher?: typeof fetch; token?: string; }
+export interface ApiClientOptions {
+  baseUrl: string;
+  fetcher?: typeof fetch;
+  token?: string;
+  timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+const defaultTimeoutMs = 15_000;
+const defaultRetries = 2;
+const defaultRetryDelayMs = 300;
+const maxRetryAfterMs = 10_000;
+
+class RequestTimeoutError extends Error {}
 
 export class MatatuApiClient {
   private readonly baseUrl: string;
   private readonly fetcher: typeof fetch;
+  private readonly timeoutMs: number;
+  private readonly retries: number;
+  private readonly retryDelayMs: number;
   private token: string | undefined;
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.fetcher = options.fetcher ?? fetch.bind(globalThis);
     this.token = options.token;
+    this.timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+    this.retries = Math.max(0, options.retries ?? defaultRetries);
+    this.retryDelayMs = Math.max(0, options.retryDelayMs ?? defaultRetryDelayMs);
   }
 
   setToken(token: string | undefined) { this.token = token; }
@@ -25,14 +51,89 @@ export class MatatuApiClient {
   health() { return this.request<{ status: string; service: string; timestamp: string }>("/api/v1/health/live"); }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await this.execute(path, init, "application/json");
+    const body = await response.json().catch(() => ({})) as ApiEnvelope<T> & { error?: string | { code?: string; message?: string } };
+    if (!response.ok) throw this.errorFor(response, body.error);
+    return body.data;
+  }
+
+  private async requestText(path: string): Promise<string> {
+    const response = await this.execute(path, {}, "text/csv");
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: string | { code?: string; message?: string } };
+      throw this.errorFor(response, body.error);
+    }
+    return response.text();
+  }
+
+  private async execute(path: string, init: RequestInit, accept: string): Promise<Response> {
+    const method = (init.method ?? "GET").toUpperCase();
+    const safeToRetry = method === "GET" || method === "HEAD";
+    const maxAttempts = safeToRetry ? this.retries + 1 : 1;
+    let lastNetworkError: unknown;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let response: Response;
+      try {
+        response = await this.send(path, init, accept);
+      } catch (cause) {
+        lastNetworkError = cause;
+        if (attempt + 1 >= maxAttempts) break;
+        await this.waitBeforeRetry(attempt);
+        continue;
+      }
+      if (safeToRetry && attempt + 1 < maxAttempts && this.isRetryableStatus(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        await this.waitBeforeRetry(attempt, response);
+        continue;
+      }
+      return response;
+    }
+
+    const timedOut = lastNetworkError instanceof RequestTimeoutError;
+    throw new ApiClientError(
+      0,
+      timedOut ? "REQUEST_TIMEOUT" : "NETWORK_ERROR",
+      timedOut ? "The server did not respond in time. Try again." : "Unable to reach the server. Check your connection and try again.",
+      undefined,
+      true
+    );
+  }
+
+  private async send(path: string, init: RequestInit, accept: string): Promise<Response> {
     const headers = new Headers(init.headers);
-    headers.set("Accept", "application/json");
+    headers.set("Accept", accept);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     if (this.token) headers.set("Authorization", `Bearer ${this.token}`);
-    const response = await this.fetcher(`${this.baseUrl}${path}`, { ...init, headers });
-    const body = await response.json().catch(() => ({})) as ApiEnvelope<T> & { error?: { code?: string; message?: string } };
-    if (!response.ok) throw new ApiClientError(response.status, body.error?.code ?? "HTTP_ERROR", body.error?.message ?? "Request failed");
-    return body.data;
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, this.timeoutMs);
+
+    try {
+      return await this.fetcher(`${this.baseUrl}${path}`, { ...init, headers, signal: controller.signal });
+    } catch (cause) {
+      if (timedOut) throw new RequestTimeoutError("Request timed out");
+      throw cause;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private isRetryableStatus(status: number) { return status === 429 || status >= 500; }
+
+  private errorFor(response: Response, error: string | { code?: string; message?: string } | undefined) {
+    const code = typeof error === "string" ? "HTTP_ERROR" : error?.code ?? "HTTP_ERROR";
+    const message = typeof error === "string" ? error : error?.message ?? "Request failed";
+    return new ApiClientError(response.status, code, message, response.headers.get("x-request-id") ?? undefined, this.isRetryableStatus(response.status));
+  }
+
+  private async waitBeforeRetry(attempt: number, response?: Response) {
+    const retryAfterSeconds = Number(response?.headers.get("retry-after"));
+    const hintedDelay = Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0
+      ? Math.min(retryAfterSeconds * 1000, maxRetryAfterMs)
+      : 0;
+    await new Promise((resolve) => setTimeout(resolve, hintedDelay || this.retryDelayMs * 2 ** attempt));
   }
 
   login(phone: string, password: string) { return this.request<{ accessToken: string; expiresAt: string; user: UserSummary }>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ phone, password }) }); }
@@ -62,10 +163,46 @@ export class MatatuApiClient {
     return this.request<CapacitySummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/capacity${qs}`);
   }
   latestLocation(saccoId: string, tripId: string) { return this.request<LocationFreshness>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/location/latest`); }
-  createBooking(saccoId: string, tripId: string, input: { seats: number; idempotencyKey: string; fromStageId: string; toStageId: string }) { return this.request<BookingSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings`, { method: "POST", body: JSON.stringify(input) }); }
-  createWalkInBooking(saccoId: string, tripId: string, input: { seats: number; idempotencyKey: string; fromStageId: string; toStageId: string; passengerPhone?: string; passengerName?: string; cashCollectedMinor?: number }) { return this.request<BookingSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/walk-in`, { method: "POST", body: JSON.stringify(input) }); }
+  createBooking(saccoId: string, tripId: string, input: { seats: number; idempotencyKey: string; fromStageId: string; toStageId: string; seatNumbers?: number[] }) { return this.request<BookingSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings`, { method: "POST", body: JSON.stringify(input) }); }
+  createWalkInBooking(saccoId: string, tripId: string, input: { seats: number; idempotencyKey: string; fromStageId: string; toStageId: string; seatNumbers?: number[]; passengerPhone?: string; passengerName?: string; cashCollectedMinor?: number }) { return this.request<BookingSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/walk-in`, { method: "POST", body: JSON.stringify(input) }); }
+  tripSeats(saccoId: string, tripId: string, options?: { fromStageId?: string; toStageId?: string }) {
+    const query = new URLSearchParams();
+    if (options?.fromStageId) query.set("fromStageId", options.fromStageId);
+    if (options?.toStageId) query.set("toStageId", options.toStageId);
+    const qs = query.toString() ? `?${query.toString()}` : "";
+    return this.request<TripSeatMap>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/seats${qs}`);
+  }
+  bookingDetail(saccoId: string, tripId: string, bookingId: string) { return this.request<BookingDetail>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}`); }
+  issueBoardingPass(saccoId: string, tripId: string, bookingId: string) { return this.request<BoardingPassSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/pass`, { method: "POST" }); }
+  verifyBoardingPass(saccoId: string, tripId: string, input: { token: string; seatNumbers?: number[] }) { return this.request<BoardingVerification>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/boarding/verify`, { method: "POST", body: JSON.stringify(input) }); }
+  refundBooking(saccoId: string, tripId: string, bookingId: string, reason?: string) { return this.request<RefundRequestResult>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/refund`, { method: "POST", body: JSON.stringify(reason ? { reason } : {}) }); }
+  reviewRefund(saccoId: string, tripId: string, bookingId: string, refundId: string, input: { status: "APPROVED" | "REJECTED" | "PAID"; note?: string }) { return this.request<BookingRefundSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/refund/${encodeURIComponent(refundId)}`, { method: "PATCH", body: JSON.stringify(input) }); }
+  transferBooking(saccoId: string, tripId: string, bookingId: string, targetTripId: string) { return this.request<BookingDetail>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/transfer`, { method: "POST", body: JSON.stringify({ targetTripId }) }); }
+  myBookings(saccoId: string, status?: string) {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    return this.request<BookingDetail[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/bookings/mine${query}`);
+  }
   tripManifest(saccoId: string, tripId: string) { return this.request<TripManifest>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/manifest`); }
   fleetRadar(saccoId: string) { return this.request<FleetRadarItem[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/tracking/fleet/radar`); }
+  tripProgress(saccoId: string, tripId: string) { return this.request<TripProgress>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/progress`); }
+  operationsAlerts(saccoId: string) { return this.request<OperationsAlertsResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/operations/alerts`); }
+  refundQueue(saccoId: string, status?: string) {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    return this.request<RefundQueueItem[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/operations/refunds${query}`);
+  }
+  operationsAnalytics(saccoId: string, options?: { from?: string; to?: string }) {
+    const query = new URLSearchParams();
+    if (options?.from) query.set("from", options.from);
+    if (options?.to) query.set("to", options.to);
+    const qs = query.toString() ? `?${query.toString()}` : "";
+    return this.request<OperationsAnalytics>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/operations/analytics${qs}`);
+  }
+  operationsCsv(saccoId: string, dataset: OperationsExportDataset, options?: { from?: string; to?: string }) {
+    const query = new URLSearchParams({ dataset });
+    if (options?.from) query.set("from", options.from);
+    if (options?.to) query.set("to", options.to);
+    return this.requestText(`/api/v1/saccos/${encodeURIComponent(saccoId)}/operations/analytics/export?${query.toString()}`);
+  }
   financialLedger(saccoId: string) { return this.request<{ summary: FinancialLedgerSummary; entries: FinancialLedgerEntry[] }>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/finance/ledger`); }
   disbursePayout(saccoId: string, input: { phone: string; amountMinor: number; remarks: string; accountType: "VEHICLE_OWNER_PAYOUT" | "DRIVER_DAILY_ALLOWANCE"; idempotencyKey: string }) { return this.request<PayoutRequestResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/finance/disburse`, { method: "POST", body: JSON.stringify(input) }); }
   payouts(saccoId: string) { return this.request<PayoutSummary[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/finance/payouts`); }

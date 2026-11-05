@@ -15,10 +15,12 @@ import { tripsRouter } from "./modules/trips/routes.js";
 import { faresRouter } from "./modules/fares/routes.js";
 import { trackingRouter } from "./modules/tracking/routes.js";
 import { bookingsRouter } from "./modules/bookings/routes.js";
+import { bookingAccountRouter } from "./modules/bookings/accountRoutes.js";
 import { mpesaCallbackRouter, paymentsRouter } from "./modules/payments/routes.js";
 import { discoveryRouter } from "./modules/discovery/routes.js";
 import { financeRouter } from "./modules/finance/routes.js";
 import { incidentsRouter } from "./modules/incidents/routes.js";
+import { operationsRouter } from "./modules/operations/routes.js";
 
 export function createApp(): Express {
   const app = express();
@@ -32,7 +34,7 @@ export function createApp(): Express {
   app.set("trust proxy", env.TRUST_PROXY);
   app.use(helmet());
   app.use((req, res, next) => { const origin = req.header("origin"); if (origin && !allowedOrigins.has(origin)) { res.status(403).json({ error: { code: "CORS_ORIGIN_DENIED", message: "Origin is not allowed" } }); return; } next(); });
-  app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)), credentials: true }));
+  app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)), credentials: true, exposedHeaders: ["X-Request-Id"] }));
   app.use((req, res, next) => { const requestId = req.header("x-request-id")?.trim() || randomUUID(); res.setHeader("X-Request-Id", requestId); next(); });
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many login attempts. Please wait before retrying." }, skipSuccessfulRequests: true });
   const refreshLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many refresh attempts. Please try again later." } });
@@ -52,6 +54,7 @@ export function createApp(): Express {
   app.use("/api/v1/saccos/:saccoId/vehicles", fleetRouter);
   app.use("/api/v1/discovery/saccos/:saccoId", discoveryRouter);
   app.use("/api/v1/saccos/:saccoId/routes", routesRouter);
+  app.use("/api/v1/saccos/:saccoId/bookings", bookingAccountRouter);
   app.use("/api/v1/saccos/:saccoId/trips", tripsRouter);
   app.use("/api/v1/saccos/:saccoId/routes/:routeId/fares", faresRouter);
   app.use("/api/v1/saccos/:saccoId/tracking", trackingRouter);
@@ -61,6 +64,7 @@ export function createApp(): Express {
   app.use("/api/v1/payments/mpesa", mpesaCallbackRouter);
   app.use("/api/v1/saccos/:saccoId/finance", financeRouter);
   app.use("/api/v1/saccos/:saccoId/incidents", incidentsRouter);
+  app.use("/api/v1/saccos/:saccoId/operations", operationsRouter);
 
   const roleNamespaces = ["creator", "admin", "driver", "passenger"] as const;
   for (const namespace of roleNamespaces) {
@@ -72,6 +76,7 @@ export function createApp(): Express {
     app.use(`/api/${namespace}/saccos/:saccoId/vehicles`, fleetRouter);
     app.use(`/api/${namespace}/discovery/saccos/:saccoId`, discoveryRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/routes`, routesRouter);
+    app.use(`/api/${namespace}/saccos/:saccoId/bookings`, bookingAccountRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/trips`, tripsRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/routes/:routeId/fares`, faresRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/tracking`, trackingRouter);
@@ -81,6 +86,7 @@ export function createApp(): Express {
     app.use(`/api/${namespace}/payments/mpesa`, mpesaCallbackRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/finance`, financeRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/incidents`, incidentsRouter);
+    app.use(`/api/${namespace}/saccos/:saccoId/operations`, operationsRouter);
   }
   app.use((_req, _res, next) => next(new HttpError(404, "Route not found", "NOT_FOUND")));
   app.use(errorHandler);

@@ -6,6 +6,7 @@ import { routeParam } from "../../http/validation.js";
 import { authenticate, requireRoles } from "../auth/middleware.js";
 import { matchesJourney } from "./matching.js";
 import { isLocationFresh } from "../tracking/freshness.js";
+import { computeTripProgress } from "../operations/progress.js";
 
 const searchQuery = z.object({ from: z.string().trim().max(120).optional(), to: z.string().trim().max(120).optional() });
 export const discoveryRouter: Router = Router({ mergeParams: true });
@@ -18,21 +19,39 @@ discoveryRouter.get("/tracking/active", authenticate, requireRoles("PASSENGER"),
     const trips = await prisma.trip.findMany({
       where: { saccoId, status: "IN_TRANSIT", route: { active: true } },
       include: {
-        route: { select: { name: true, origin: true, destination: true } },
+        route: {
+          select: {
+            name: true,
+            origin: true,
+            destination: true,
+            stages: { select: { id: true, name: true, sequence: true, latitude: true, longitude: true }, orderBy: { sequence: "asc" } }
+          }
+        },
         vehicle: { select: { fleetNumber: true, plateNumber: true } },
-        locations: { select: { latitude: true, longitude: true, recordedAt: true }, orderBy: { recordedAt: "desc" }, take: 1 }
+        locations: { select: { latitude: true, longitude: true, recordedAt: true }, orderBy: { recordedAt: "desc" }, take: 2 }
       },
       orderBy: { scheduledAt: "asc" }
     });
     const tracking = trips.map((trip) => {
-      const location = trip.locations[0] ?? null;
+      const [latestLoc, previousLoc] = trip.locations;
+      const location = latestLoc ?? null;
+      const { stages, ...route } = trip.route;
       return {
         tripId: trip.id,
         status: trip.status,
-        route: trip.route,
+        route,
         vehicle: trip.vehicle,
         location: location ? { latitude: location.latitude, longitude: location.longitude, recordedAt: location.recordedAt.toISOString() } : null,
-        isFresh: location ? isLocationFresh(location.recordedAt) : false
+        isFresh: location ? isLocationFresh(location.recordedAt) : false,
+        progress: computeTripProgress({
+          tripId: trip.id,
+          status: trip.status,
+          scheduledAt: trip.scheduledAt,
+          startedAt: trip.startedAt,
+          stages,
+          latestLocation: location,
+          previousLocation: previousLoc ?? null
+        })
       };
     });
     res.json({ data: tracking });
