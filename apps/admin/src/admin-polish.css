@@ -956,3 +956,116 @@ select:focus-visible {
   font-size: 0.85rem;
   line-height: 1.4;
 }
+
+/* Operations intelligence */
+.alert-severity {
+  display: inline-block;
+  margin-bottom: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #f4f4f5;
+  color: #52525b;
+}
+
+.alert-severity.critical {
+  background: #ef4444;
+  color: #fff;
+}
+
+.alert-severity.warning {
+  background: #f59e0b;
+  color: #1f1300;
+}
+
+.export-actions {
+  flex-wrap: wrap;
+  margin: 0.75rem 0 0.25rem;
+}
+
+.ops-alert-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.ops-alert {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid #e4e4e7;
+  border-left: 4px solid #a1a1aa;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.ops-alert.critical {
+  border-left-color: #ef4444;
+  background: #fff5f5;
+}
+
+.ops-alert.warning {
+  border-left-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.ops-alert div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ops-alert small {
+  color: #52525b;
+  font-size: 0.8rem;
+}
+
+.ops-alert a {
+  align-self: center;
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: #2563eb;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.trip-progress {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.6rem 0;
+  padding-top: 0.6rem;
+  border-top: 1px dashed #e4e4e7;
+}
+
+.progress-meter {
+  height: 6px;
+  border-radius: 999px;
+  background: #e4e4e7;
+  overflow: hidden;
+}
+
+.progress-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2563eb, #10b981);
+}
+
+.badge.schedule-early,
+.badge.schedule-on_time {
+  background: rgba(16, 185, 129, 0.15);
+  color: #047857;
+}
+
+.badge.schedule-late {
+  background: rgba(239, 68, 68, 0.15);
+  color: #b91c1c;
+}
+
+.badge.schedule-unknown {
+  background: #f4f4f5;
+  color: #52525b;
+}

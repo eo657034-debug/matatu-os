@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, PayoutSummary, RouteSummary, SaccoSummary, TripManifest, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
+import type { DailyOperationsRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
@@ -11,11 +11,13 @@ type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const navigationItems = [
   { id: "overview", label: "Overview" },
+  { id: "intelligence", label: "Operations intelligence" },
   { id: "radar", label: "Live map & radar" },
   { id: "fleet", label: "Fleet & drivers" },
   { id: "routes", label: "Routes & fares" },
   { id: "trips", label: "Trips & schedules" },
   { id: "finance", label: "Financial ledger" },
+  { id: "refunds", label: "Refund review" },
   { id: "incidents", label: "Incidents" },
   { id: "support", label: "Settings & help" }
 ];
@@ -46,12 +48,19 @@ function App() {
   const [payoutsList, setPayoutsList] = useState<PayoutSummary[]>([]);
   const [reconcilingPayoutId, setReconcilingPayoutId] = useState<string | null>(null);
   const [incidentsList, setIncidentsList] = useState<IncidentReportSummary[]>([]);
+  const [incidentUpdate, setIncidentUpdate] = useState<{ item: IncidentReportSummary; status: "INVESTIGATING" | "RESOLVED" | "DISMISSED"; resolution: string } | null>(null);
+  const [refundQueue, setRefundQueue] = useState<RefundQueueItem[]>([]);
+  const [refundReview, setRefundReview] = useState<{ item: RefundQueueItem; status: "APPROVED" | "REJECTED" | "PAID"; note: string } | null>(null);
   const [incidentDraft, setIncidentDraft] = useState({ category: "BREAKDOWN", severity: "MEDIUM", description: "", vehicleId: "" });
   const [fleetRadar, setFleetRadar] = useState<FleetRadarItem[]>([]);
   const [workspaceWarnings, setWorkspaceWarnings] = useState<string[]>([]);
   const [radarError, setRadarError] = useState<string | null>(null);
   const [radarUpdatedAt, setRadarUpdatedAt] = useState<string | null>(null);
   const [disburseDraft, setDisburseDraft] = useState({ phone: "", amount: "", remarks: "Owner daily earnings", accountType: "VEHICLE_OWNER_PAYOUT" as const });
+  const [operationsAlerts, setOperationsAlerts] = useState<OperationsAlertsResponse | null>(null);
+  const [analytics, setAnalytics] = useState<OperationsAnalytics | null>(null);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [exportingDataset, setExportingDataset] = useState<OperationsExportDataset | null>(null);
   const mapItems: LiveTripMapItem[] = fleetRadar.map(item => ({
     tripId: item.tripId,
     status: item.status,
@@ -99,21 +108,38 @@ function App() {
     const interval = window.setInterval(() => void refreshRadar(), 30_000);
     return () => { active = false; window.clearInterval(interval); };
   }, [user, workspaceLoaded, saccoId]);
+  useEffect(() => {
+    if (!user || !workspaceLoaded || !saccoId) return;
+    let active = true;
+    const refreshAlerts = async () => {
+      try {
+        const latest = await api.operationsAlerts(saccoId);
+        if (active) setOperationsAlerts(latest);
+      } catch {
+        // The radar poll already surfaces connectivity problems; keep the last alert snapshot.
+      }
+    };
+    const interval = window.setInterval(() => void refreshAlerts(), 30_000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [user, workspaceLoaded, saccoId]);
   async function loadWorkspace(id: string, role?: UserSummary["role"]) {
     const workspaceId = id.trim();
-    if (!workspaceId) { setError("Enter a SACCO ID to load its workspace."); setResources(empty); setWorkspaceLoaded(false); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); return; }
+    if (!workspaceId) { setError("Enter a SACCO ID to load its workspace."); setResources(empty); setWorkspaceLoaded(false); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); return; }
     setLoading(true); setError(null); setSuccess(null); setResources(empty); setWorkspaceLoaded(false);
-    setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null);
+    setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null);
     try {
       const [sacco, vehicles, routes, trips] = await Promise.all([
         api.sacco(workspaceId), api.vehicles(workspaceId), api.routes(workspaceId), api.trips(workspaceId)
       ]);
       const canViewFinance = (role ?? user?.role) === "SACCO_ADMIN";
-      const [ledgerResult, payoutsResult, incidentsResult, radarResult] = await Promise.allSettled([
+      const [ledgerResult, payoutsResult, refundsResult, incidentsResult, radarResult, alertsResult, analyticsResult] = await Promise.allSettled([
         canViewFinance ? api.financialLedger(workspaceId) : Promise.resolve(null),
         canViewFinance ? api.payouts(workspaceId) : Promise.resolve([] as PayoutSummary[]),
+        canViewFinance ? api.refundQueue(workspaceId) : Promise.resolve([] as RefundQueueItem[]),
         api.incidents(workspaceId),
-        api.fleetRadar(workspaceId)
+        api.fleetRadar(workspaceId),
+        api.operationsAlerts(workspaceId),
+        canViewFinance ? api.operationsAnalytics(workspaceId) : Promise.resolve(null)
       ]);
       setResources({ sacco, vehicles, routes, trips });
       const warnings: string[] = [];
@@ -125,12 +151,18 @@ function App() {
       }
       if (payoutsResult.status === "fulfilled") setPayoutsList(payoutsResult.value);
       else warnings.push(`Payouts: ${payoutsResult.reason instanceof Error ? payoutsResult.reason.message : "Unable to load payout records"}`);
+      if (refundsResult.status === "fulfilled") setRefundQueue(refundsResult.value);
+      else warnings.push(`Refunds: ${refundsResult.reason instanceof Error ? refundsResult.reason.message : "Unable to load refund requests"}`);
       if (incidentsResult.status === "fulfilled") setIncidentsList(incidentsResult.value);
       else warnings.push(`Incidents: ${incidentsResult.reason instanceof Error ? incidentsResult.reason.message : "Unable to load incident records"}`);
       if (radarResult.status === "fulfilled") {
         setFleetRadar(radarResult.value);
         setRadarUpdatedAt(new Date().toISOString());
       } else setRadarError(radarResult.reason instanceof Error ? radarResult.reason.message : "Unable to load fleet GPS data");
+      if (alertsResult.status === "fulfilled") setOperationsAlerts(alertsResult.value);
+      else warnings.push(`Operations alerts: ${alertsResult.reason instanceof Error ? alertsResult.reason.message : "Unable to load operational alerts"}`);
+      if (analyticsResult.status === "fulfilled" && analyticsResult.value) setAnalytics(analyticsResult.value);
+      else if (analyticsResult.status === "rejected") setAnalyticsError(analyticsResult.reason instanceof Error ? analyticsResult.reason.message : "Unable to load operations analytics");
       setWorkspaceWarnings(warnings);
       setSaccoId(workspaceId);
       setWorkspaceLoaded(true);
@@ -141,7 +173,7 @@ function App() {
     }
   }
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) throw new Error("Use a SACCO admin or dispatcher account to access this app."); api.setToken(result.accessToken); const profile = await api.me(); const id = resolveSaccoId(profile); if (!id) throw new Error("No active SACCO membership is assigned to this admin."); sessionStorage.setItem("matatu_admin_token", result.accessToken); setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role); } catch (cause) { api.setToken(undefined); sessionStorage.removeItem("matatu_admin_token"); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setReconcilingPayoutId(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setError(null); setSuccess(null); }
+  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setError(null); setSuccess(null); }
   async function createVehicle(event: React.FormEvent) {
     event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
     try {
@@ -202,8 +234,47 @@ function App() {
     }
   }
 
-  async function handleDisburse(event: React.FormEvent) {
-    event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
+  async function submitIncidentUpdate(event: React.FormEvent) {
+    event.preventDefault();
+    if (!incidentUpdate) return;
+    setError(null); setSuccess(null); setLoading(true);
+    try {
+      await api.resolveIncident(saccoId, incidentUpdate.item.id, { status: incidentUpdate.status, resolution: incidentUpdate.resolution.trim() });
+      setIncidentsList(await api.incidents(saccoId));
+      setIncidentUpdate(null);
+      setSuccess("Incident status updated.");
+    } catch (cause) {
+      setError(cause instanceof ApiClientError ? cause.message : "Unable to update incident");
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function submitRefundReview(event: React.FormEvent) {
+    event.preventDefault();
+    if (!refundReview) return;
+    setError(null); setSuccess(null); setLoading(true);
+    try {
+      const note = refundReview.note.trim();
+      await api.reviewRefund(saccoId, refundReview.item.tripId, refundReview.item.bookingId, refundReview.item.id, {
+        status: refundReview.status,
+        ...(note ? { note } : {})
+      });
+      setRefundQueue(await api.refundQueue(saccoId));
+      if (refundReview.status === "PAID") {
+        const ledger = await api.financialLedger(saccoId);
+        setLedgerSummary(ledger.summary);
+        setLedgerEntries(ledger.entries);
+      }
+      const outcome = refundReview.status === "PAID" ? "Refund marked as paid." : `Refund ${refundReview.status.toLowerCase()}.`;
+      setRefundReview(null);
+      setSuccess(outcome);
+    } catch (cause) {
+      setError(cause instanceof ApiClientError ? cause.message : "Unable to update refund");
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function handleDisburse(event: React.FormEvent) {    event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
     try {
       const res = await api.disbursePayout(saccoId, {
         phone: disburseDraft.phone,
@@ -250,6 +321,26 @@ function App() {
     }
   }
 
+  async function exportOperations(dataset: OperationsExportDataset) {
+    setExportingDataset(dataset); setError(null); setSuccess(null);
+    try {
+      const csv = await api.operationsCsv(saccoId, dataset);
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `matatu-${dataset}-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setSuccess(`Exported the ${dataset} report.`);
+    } catch (cause) {
+      setError(cause instanceof ApiClientError ? cause.message : "Unable to export report");
+    } finally {
+      setExportingDataset(null);
+    }
+  }
+
   const selectedFareRoute = resources.routes.find(route => route.id === fareDraft.routeId);
   const selectedTripVehicle = resources.vehicles.find(vehicle => vehicle.id === tripDraft.vehicleId);
   const assignedDrivers = selectedTripVehicle?.assignments ?? [];
@@ -262,6 +353,9 @@ function App() {
     const driver = resources.vehicles.flatMap(item => item.assignments ?? []).find(item => item.driverId === trip.driverId)?.driver.user.displayName;
     return `${trip.status} ${trip.vehicleId} ${trip.driverId} ${trip.routeId} ${route?.name ?? ""} ${vehicle?.plateNumber ?? ""} ${driver ?? ""}`.toLowerCase().includes(query);
   });
+  const openIncidentCount = incidentsList.filter(incident => incident.status === "REPORTED").length;
+  const alertBadgeCount = (operationsAlerts?.counts.critical ?? 0) + (operationsAlerts?.counts.warning ?? 0);
+  const topAlerts = operationsAlerts?.alerts.slice(0, 6) ?? [];
   if (!user) return <main className="auth"><form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker">SACCO ADMIN CONSOLE</span><h1>Run every trip with confidence.</h1><p>Fleet, routes and operations in one tenant-secured workspace.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button></form></main>;
   const liveTrips = resources.trips.filter(t => ["BOARDING", "IN_TRANSIT"].includes(t.status)).length;
   return <div className="shell">
@@ -270,7 +364,7 @@ function App() {
       <button className="nav-toggle" aria-expanded={mobileNavOpen} aria-controls="admin-navigation" onClick={() => setMobileNavOpen(open => !open)}>Menu</button>
       <span className="kicker side">OPERATIONS</span>
       <nav id="admin-navigation" aria-label="Main navigation">
-        {navigationItems.filter(({ id }) => id !== "finance" || user.role === "SACCO_ADMIN").map(({ id, label }) => <a key={id} href={`#${id}`} className={activeSection === id ? "selected" : ""} aria-current={activeSection === id ? "location" : undefined} onClick={() => { setActiveSection(id); setMobileNavOpen(false); }}>{label}</a>)}
+        {navigationItems.filter(({ id }) => (id !== "finance" && id !== "refunds") || user.role === "SACCO_ADMIN").map(({ id, label }) => <a key={id} href={`#${id}`} className={activeSection === id ? "selected" : ""} aria-current={activeSection === id ? "location" : undefined} onClick={() => { setActiveSection(id); setMobileNavOpen(false); }}>{label}</a>)}
       </nav>
       <footer><small>{user.displayName}</small><small>{user.role.replace("_", " ")}</small><button className="link" onClick={signOut}>Sign out</button></footer>
     </aside>
@@ -280,7 +374,7 @@ function App() {
         <div className="topbar-tools">
           <label className="workspace-field"><span className="sr-only">SACCO ID</span><input aria-label="SACCO ID" placeholder="SACCO ID" value={saccoId} onChange={event => setSaccoId(event.target.value)} /></label>
           <label className="global-search"><span aria-hidden="true">⌕</span><input ref={searchInput} aria-label="Search vehicles, routes, and trips" placeholder="Search operations…" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} /><kbd>Ctrl K</kbd></label>
-          <div className="notification-wrap"><button className="icon-button" aria-label="Open notifications" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(open => !open)}>♧ {incidentsList.filter(i => i.status === "REPORTED").length > 0 ? `(${incidentsList.filter(i => i.status === "REPORTED").length})` : ""}</button>{notificationsOpen && <div className="notification-popover" role="status"><strong>Active Incidents ({incidentsList.filter(i => i.status === "REPORTED").length})</strong>{incidentsList.filter(i => i.status === "REPORTED").length ? <ul>{incidentsList.filter(i => i.status === "REPORTED").map(inc => <li key={inc.id}><small>{inc.category} ({inc.severity})</small><br />{inc.description}</li>)}</ul> : <p>No unresolved operational incidents.</p>}</div>}</div>
+          <div className="notification-wrap"><button className="icon-button" aria-label={`Open notifications (${alertBadgeCount} needing action)`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(open => !open)}>♧ {alertBadgeCount > 0 ? `(${alertBadgeCount})` : ""}</button>{notificationsOpen && <div className="notification-popover" role="status"><strong>Operational alerts needing attention ({alertBadgeCount})</strong>{topAlerts.length ? <ul>{topAlerts.map(alert => <li key={alert.id}><small className={`alert-severity ${alert.severity.toLowerCase()}`}>{alert.severity}</small><br /><strong>{alert.title}</strong><br />{alert.detail}<br /><a href={`#${alert.actionTarget}`} onClick={() => setNotificationsOpen(false)}>{alert.actionLabel}</a></li>)}</ul> : <p>No operational alerts right now.</p>}<small>Open incidents: {openIncidentCount}</small></div>}</div>
           <div className="profile-chip"><span className="avatar">{user.displayName.slice(0, 1).toUpperCase()}</span><div><strong>{user.displayName}</strong><small>{user.role.replace("_", " ")}</small></div></div>
           <button className="refresh-button" onClick={() => void loadWorkspace(saccoId)} disabled={!saccoId.trim() || loading}>{loading ? "Loading…" : "Load workspace"}</button>
         </div>
@@ -299,6 +393,44 @@ function App() {
       </section>}
       {loading && !workspaceLoaded && <section className="loading-skeleton" aria-label="Loading workspace" aria-busy="true"><div className="skeleton-grid">{[1, 2, 3, 4].map(item => <div className="skeleton-card" key={item}><span /><strong /><small /></div>)}</div><div className="skeleton-panels"><div /><div /></div></section>}
       <section id="overview" className={workspaceLoaded ? "dashboard-section" : "dashboard-section loading-hidden"}><section className="stats"><Stat label="Active vehicles" value={resources.vehicles.filter(v => v.active).length} total={resources.vehicles.length} ratio={resources.vehicles.length ? resources.vehicles.filter(v => v.active).length / resources.vehicles.length : null} /><Stat label="Network routes" value={resources.routes.filter(r => r.active).length} total={resources.routes.length} ratio={resources.routes.length ? resources.routes.filter(r => r.active).length / resources.routes.length : null} /><Stat label="Live trips" value={liveTrips} total={resources.trips.length} ratio={resources.trips.length ? liveTrips / resources.trips.length : null} /><Stat label="Fleet capacity" value={resources.vehicles.reduce((sum, v) => sum + v.capacity, 0)} total={null} note="Total seats across the registered fleet" /></section><section className="columns"><article className="card"><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Vehicles</h2></div><span className="count">{visibleVehicles.length}</span></div>{visibleVehicles.length ? <div className="rows">{visibleVehicles.slice(0, 8).map(v => <div className="row" key={v.id}><span className="vehicle-icon">▰</span><div><strong>{v.fleetNumber}</strong><small>{v.plateNumber} · {v.capacity} seats</small></div><i className={v.active ? "on" : "off"}>{v.active ? "Operational" : "Inactive"}</i></div>)}</div> : <Empty text={query ? "No vehicles match this search." : "No vehicles registered for this SACCO."} />}</article><article className="card"><div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Trips</h2></div><span className="count">{visibleTrips.length}</span></div>{visibleTrips.length ? <div className="rows">{visibleTrips.slice(0, 8).map(t => <div className="row" key={t.id}><span className="trip-time">{new Date(t.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><div><strong>{t.status.replace("_", " ")}</strong><small>Vehicle {t.vehicleId.slice(0, 8)} · Driver {t.driverId.slice(0, 8)}</small></div><i className={t.status === "IN_TRANSIT" ? "on" : "neutral"}>{t.status === "IN_TRANSIT" ? "In progress" : "Scheduled"}</i></div>)}</div> : <Empty text={query ? "No trips match this search." : "No trips scheduled for this workspace."} />}</article></section></section>
+      <section id="intelligence" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Operations intelligence">
+        <div className="card-head">
+          <div><span className="kicker">LIVE OPERATIONS INTELLIGENCE</span><h2>Command centre</h2></div>
+          <span className="fresh">{operationsAlerts ? `${operationsAlerts.counts.critical} critical · ${operationsAlerts.counts.warning} warning · ${operationsAlerts.counts.info} info · checked ${new Date(operationsAlerts.generatedAt).toLocaleTimeString("en-KE")}` : "Alerts unavailable"}</span>
+        </div>
+        {analytics ? (
+          <>
+            <div className="stats">
+              <Stat label="Verified collections" value={formatMinor(analytics.summary.revenue.verifiedMinor, analytics.summary.revenue.currency)} total={null} note={`${formatMinor(analytics.summary.revenue.mpesaMinor, analytics.summary.revenue.currency)} M-Pesa · ${formatMinor(analytics.summary.revenue.cashMinor, analytics.summary.revenue.currency)} cash`} />
+              <Stat label="On-time starts" value={analytics.summary.onTimeStarts.percentage === null ? "No data" : `${analytics.summary.onTimeStarts.percentage}%`} total={null} note={`${analytics.summary.onTimeStarts.onTime} of ${analytics.summary.onTimeStarts.measured} measured departures`} />
+              <Stat label="Seat occupancy" value={analytics.summary.occupancy.percentage === null ? "No data" : `${analytics.summary.occupancy.percentage}%`} total={null} note={`${analytics.summary.occupancy.seatsSold} of ${analytics.summary.occupancy.seatsOffered} offered seats`} />
+              <Stat label="Passengers carried" value={analytics.summary.bookings.seatsSold} total={analytics.summary.passengers.unique} note="Total seats sold · unique passengers" />
+            </div>
+            <p className="muted">Reporting window: {formatRange(analytics.range)} · {analytics.summary.trips.total} trips ({analytics.summary.trips.completed} completed, {analytics.summary.trips.active} active, {analytics.summary.trips.cancelled} cancelled). {analytics.summary.incidents.open} open incident{analytics.summary.incidents.open === 1 ? "" : "s"}.</p>
+            <div className="inline-actions export-actions">
+              {(["summary", "routes", "daily", "alerts"] as OperationsExportDataset[]).map(dataset => <button type="button" className="action-button small" key={dataset} disabled={exportingDataset !== null} onClick={() => void exportOperations(dataset)}>{exportingDataset === dataset ? "Exporting…" : `Export ${dataset} CSV`}</button>)}
+            </div>
+          </>
+        ) : (
+          <p className="muted">{analyticsError ? `Daily KPIs are unavailable: ${analyticsError}` : "Daily KPIs, route performance and CSV exports are available to SACCO admins."}</p>
+        )}
+        <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">ATTENTION QUEUE</span><h2>Operational alerts ({operationsAlerts?.counts.total ?? 0})</h2></div></div>
+        {operationsAlerts?.alerts.length ? (
+          <div className="ops-alert-list">{operationsAlerts.alerts.map(alert => <AlertRow key={alert.id} alert={alert} onNavigate={() => setActiveSection(alert.actionTarget)} />)}</div>
+        ) : <Empty text="No operational alerts right now." />}
+        {analytics && (
+          <>
+            <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">ROUTE PERFORMANCE</span><h2>Route analytics</h2></div></div>
+            {analytics.byRoute.length ? (
+              <div className="table-scroll"><table className="data-table"><thead><tr><th>Route</th><th>Trips</th><th>Completed</th><th>Seats sold</th><th>Revenue</th><th>Occupancy</th><th>On-time</th><th>Avg start delay</th></tr></thead><tbody>{analytics.byRoute.map((row: RoutePerformanceRow) => <tr key={row.routeId}><td>{row.routeName}</td><td>{row.trips}</td><td>{row.completed}</td><td>{row.seatsSold}</td><td>{formatMinor(row.revenueMinor, row.currency)}</td><td>{row.occupancyPercentage === null ? "—" : `${row.occupancyPercentage}%`}</td><td>{row.onTimePercentage === null ? "—" : `${row.onTimePercentage}%`}</td><td>{row.averageStartDelayMinutes === null ? "—" : `${row.averageStartDelayMinutes} min`}</td></tr>)}</tbody></table></div>
+            ) : <Empty text="No trips fall inside this reporting window." />}
+            <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">DAILY TREND</span><h2>Daily operations</h2></div></div>
+            {analytics.daily.length ? (
+              <div className="table-scroll"><table className="data-table"><thead><tr><th>Date (EAT)</th><th>Trips</th><th>Completed</th><th>Seats sold</th><th>Revenue</th></tr></thead><tbody>{analytics.daily.map((row: DailyOperationsRow) => <tr key={row.date}><td>{row.date}</td><td>{row.trips}</td><td>{row.completed}</td><td>{row.seatsSold}</td><td>{formatMinor(row.revenueMinor, row.currency)}</td></tr>)}</tbody></table></div>
+            ) : <Empty text="No daily activity inside this reporting window." />}
+          </>
+        )}
+      </section>
       <section id="fleet" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Register any transit vehicle</h2></div></div><form className="manage-form" onSubmit={createVehicle}><label>Fleet number<input required value={vehicleDraft.fleetNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, fleetNumber: event.target.value })} /></label><label>Number plate<input required value={vehicleDraft.plateNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, plateNumber: event.target.value })} /></label><label>Vehicle class<select value={vehicleDraft.vehicleClass} onChange={event => { const vClass = event.target.value; const defaultCap = vClass === "SHUTTLE" ? "8" : vClass === "FOURTEEN_SEATER" ? "14" : vClass === "MINIBUS" ? "33" : "62"; setVehicleDraft({ ...vehicleDraft, vehicleClass: vClass, capacity: defaultCap }); }}><option value="FOURTEEN_SEATER">14-Seater Standard Matatu (Nissan/Toyota HiAce)</option><option value="MINIBUS">25-33 Seater Minibus (Rosa/Coaster/FRR)</option><option value="BUS">40-67 Seater Coach / Bus (Scania/Isuzu FSR/Hino)</option><option value="SHUTTLE">7-10 Seater Executive Shuttle (Noah/Voxy/Alphard)</option></select></label><label>Model / Body type<input placeholder="e.g. Isuzu FRR 33-seater" value={vehicleDraft.modelName} onChange={event => setVehicleDraft({ ...vehicleDraft, modelName: event.target.value })} /></label><label>Seat capacity<input required type="number" min="1" max="120" value={vehicleDraft.capacity} onChange={event => setVehicleDraft({ ...vehicleDraft, capacity: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add vehicle</button></form><div className="rows">{resources.vehicles.map(vehicle => <div className="row" key={vehicle.id}><span className="vehicle-icon">▰</span><div><strong>{vehicle.fleetNumber}</strong><small>{vehicle.plateNumber} · {vehicle.capacity} seats ({vehicle.vehicleClass?.replace("_", " ") ?? "Transit"}{vehicle.modelName ? ` · ${vehicle.modelName}` : ""})</small></div><span>{vehicle.assignments?.map(assignment => assignment.driver.user.displayName).join(", ") || "No driver assigned"}</span></div>)}</div></section>
       <section id="routes" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">ROUTES & FARES</span><h2>Manage routes</h2></div></div><form className="manage-form" onSubmit={createRoute}><label>Route name<input required value={routeDraft.name} onChange={event => setRouteDraft({ ...routeDraft, name: event.target.value })} /></label><label>Origin<input required value={routeDraft.origin} onChange={event => setRouteDraft({ ...routeDraft, origin: event.target.value })} /></label><label>Destination<input required value={routeDraft.destination} onChange={event => setRouteDraft({ ...routeDraft, destination: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add route</button></form><div className="rows">{resources.routes.map(route => <div className="row route-row" key={route.id}><div><strong>{route.name}</strong><small>{route.origin} → {route.destination}</small><small>{route.stages?.map(stage => `${stage.sequence}. ${stage.name}`).join(" · ") || "Add stages below"}</small></div><i className={route.active ? "on" : "off"}>{route.active ? "Active" : "Inactive"}</i></div>)}</div><div className="form-grid"><form className="manage-form" onSubmit={addStage}><h3>Add route stage</h3><label>Route<select required value={stageDraft.routeId} onChange={event => setStageDraft({ ...stageDraft, routeId: event.target.value })}><option value="">Select route</option>{resources.routes.map(route => <option value={route.id} key={route.id}>{route.name}</option>)}</select></label><label>Stage name<input required value={stageDraft.name} onChange={event => setStageDraft({ ...stageDraft, name: event.target.value })} /></label><label>Sequence<input required type="number" min="1" value={stageDraft.sequence} onChange={event => setStageDraft({ ...stageDraft, sequence: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add stage</button></form><form className="manage-form" onSubmit={addFare}><h3>Set fare</h3><label>Route<select required value={fareDraft.routeId} onChange={event => setFareDraft({ ...fareDraft, routeId: event.target.value, fromStageId: "", toStageId: "" })}><option value="">Select route</option>{resources.routes.map(route => <option value={route.id} key={route.id}>{route.name}</option>)}</select></label><label>Pickup<select required value={fareDraft.fromStageId} onChange={event => setFareDraft({ ...fareDraft, fromStageId: event.target.value })}><option value="">Select pickup</option>{selectedFareRoute?.stages?.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label><label>Destination<select required value={fareDraft.toStageId} onChange={event => setFareDraft({ ...fareDraft, toStageId: event.target.value })}><option value="">Select destination</option>{selectedFareRoute?.stages?.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label><label>Fare (KES)<input required type="number" min="0.01" step="0.01" value={fareDraft.amount} onChange={event => setFareDraft({ ...fareDraft, amount: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Save fare</button></form></div></section>
       <section id="radar" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Fleet GPS radar">
@@ -338,6 +470,7 @@ function App() {
                   ) : (
                     <p className="muted">No GPS breadcrumb has been received for this trip.</p>
                   )}
+                  <ProgressBlock progress={item.progress} />
                   <p><strong>Driver:</strong> {item.driver.name} ({item.driver.phone})</p>
                 </div>
               </div>;
@@ -382,6 +515,44 @@ function App() {
           <div className="table-scroll"><table className="data-table"><thead><tr><th>Date</th><th>Ref</th><th>Type</th><th>Amount</th></tr></thead><tbody>{ledgerEntries.map(e => <tr key={e.id}><td>{new Date(e.createdAt).toLocaleString("en-KE")}</td><td><code>{e.reference}</code></td><td><span className="badge">{e.accountType.replace(/_/g, " ")}</span></td><td><strong>{e.currency} {(e.amountMinor / 100).toFixed(2)}</strong></td></tr>)}</tbody></table></div>
         ) : <Empty text="No ledger disbursements recorded yet." />}
       </section>}
+      {user.role === "SACCO_ADMIN" && <section id="refunds" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Passenger refund review">
+        <div className="card-head"><div><span className="kicker">PASSENGER REFUNDS</span><h2>Refund review queue</h2></div><span className="count">{refundQueue.length}</span></div>
+        {refundQueue.length ? (
+          <div className="table-scroll"><table className="data-table"><thead><tr><th>Requested</th><th>Booking</th><th>Passenger</th><th>Route</th><th>Amount</th><th>Policy</th><th>Status</th><th>Action</th></tr></thead><tbody>{refundQueue.map(refund => <tr key={refund.id}>
+            <td>{new Date(refund.requestedAt).toLocaleString("en-KE")}</td>
+            <td><code>{refund.bookingReference}</code><br /><small>{new Date(refund.departureAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</small></td>
+            <td>{refund.passengerName}</td>
+            <td>{refund.routeName}</td>
+            <td><strong>{refund.currency} {(refund.amountMinor / 100).toFixed(2)}</strong></td>
+            <td><span className="badge">{refund.policy.replace(/_/g, " ")}</span></td>
+            <td><span className="badge">{refund.status}</span>{refund.reason ? <><br /><small>{refund.reason}</small></> : null}</td>
+            <td>{refund.status === "PAID" ? <small>{refund.paidAt ? new Date(refund.paidAt).toLocaleDateString("en-KE") : "Paid"}</small> : <button type="button" className="action-button small" onClick={() => setRefundReview({ item: refund, status: refund.status === "APPROVED" ? "PAID" : "APPROVED", note: "" })}>Review</button>}</td>
+          </tr>)}</tbody></table></div>
+        ) : <Empty text="No refund requests are waiting for review." />}
+        {refundReview && (
+          <div className="manifest-modal" role="dialog" aria-modal="true" aria-label="Review passenger refund">
+            <div className="manifest-box">
+              <div className="card-head">
+                <div>
+                  <span className="kicker">REFUND DECISION</span>
+                  <h3>{refundReview.item.bookingReference} · {refundReview.item.passengerName}</h3>
+                  <small>{refundReview.item.routeName} · {refundReview.item.currency} {(refundReview.item.amountMinor / 100).toFixed(2)} · {refundReview.item.policy.replace(/_/g, " ")} policy</small>
+                </div>
+                <button type="button" className="link" onClick={() => setRefundReview(null)}>✕ Close</button>
+              </div>
+              <form className="manage-form" onSubmit={submitRefundReview}>
+                <label>Decision<select value={refundReview.status} onChange={event => setRefundReview({ ...refundReview, status: event.target.value as typeof refundReview.status })}>
+                  {refundReview.item.status === "REQUESTED"
+                    ? <><option value="APPROVED">Approve refund</option><option value="REJECTED">Reject refund</option></>
+                    : <option value="PAID">Mark as paid</option>}
+                </select></label>
+                <label>Review note (optional)<input maxLength={500} placeholder="Decision context for the audit trail" value={refundReview.note} onChange={event => setRefundReview({ ...refundReview, note: event.target.value })} /></label>
+                <button disabled={loading}>{loading ? "Saving…" : "Save refund decision"}</button>
+              </form>
+            </div>
+          </div>
+        )}
+      </section>}
       <section id="incidents" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Incident management">
         <div className="card-head"><div><span className="kicker">SAFETY & DISPATCH</span><h2>Report Operational Incident</h2></div></div>
         <form className="manage-form" onSubmit={reportIncident}>
@@ -393,8 +564,27 @@ function App() {
         </form>
         <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">INCIDENT LOG</span><h2>Active incident reports ({incidentsList.length})</h2></div></div>
         {incidentsList.length ? (
-          <div className="table-scroll"><table className="data-table"><thead><tr><th>Time</th><th>Severity</th><th>Category</th><th>Vehicle</th><th>Status</th><th>Description</th></tr></thead><tbody>{incidentsList.map(inc => <tr key={inc.id}><td>{new Date(inc.createdAt).toLocaleString("en-KE")}</td><td><span className={`status-pill ${inc.severity.toLowerCase()}`}>{inc.severity}</span></td><td>{inc.category}</td><td>{inc.vehicle?.plateNumber ?? "—"}</td><td><span className="badge">{inc.status}</span></td><td>{inc.description}</td></tr>)}</tbody></table></div>
+          <div className="table-scroll"><table className="data-table"><thead><tr><th>Time</th><th>Severity</th><th>Category</th><th>Vehicle</th><th>Status</th><th>Description</th><th>Action</th></tr></thead><tbody>{incidentsList.map(inc => <tr key={inc.id}><td>{new Date(inc.createdAt).toLocaleString("en-KE")}</td><td><span className={`status-pill ${inc.severity.toLowerCase()}`}>{inc.severity}</span></td><td>{inc.category.replace(/_/g, " ")}</td><td>{inc.vehicle?.plateNumber ?? "—"}</td><td><span className="badge">{inc.status}</span>{inc.resolution ? <><br /><small>{inc.resolution}</small></> : null}</td><td>{inc.description}</td><td>{["RESOLVED", "DISMISSED"].includes(inc.status) ? <small>{inc.resolvedAt ? new Date(inc.resolvedAt).toLocaleDateString("en-KE") : "Closed"}</small> : <button type="button" className="action-button small" onClick={() => setIncidentUpdate({ item: inc, status: inc.status === "INVESTIGATING" ? "RESOLVED" : "INVESTIGATING", resolution: "" })}>Update</button>}</td></tr>)}</tbody></table></div>
         ) : <Empty text="No active incidents reported for this SACCO." />}
+        {incidentUpdate && (
+          <div className="manifest-modal" role="dialog" aria-modal="true" aria-label="Update operational incident">
+            <div className="manifest-box">
+              <div className="card-head">
+                <div>
+                  <span className="kicker">INCIDENT UPDATE</span>
+                  <h3>{incidentUpdate.item.category.replace(/_/g, " ")} · {incidentUpdate.item.severity}</h3>
+                  <small>{incidentUpdate.item.description}</small>
+                </div>
+                <button type="button" className="link" onClick={() => setIncidentUpdate(null)}>✕ Close</button>
+              </div>
+              <form className="manage-form" onSubmit={submitIncidentUpdate}>
+                <label>New status<select value={incidentUpdate.status} onChange={event => setIncidentUpdate({ ...incidentUpdate, status: event.target.value as typeof incidentUpdate.status })}><option value="INVESTIGATING">Investigating</option><option value="RESOLVED">Resolved</option><option value="DISMISSED">Dismissed</option></select></label>
+                <label>Resolution note<input required minLength={5} maxLength={1000} placeholder="What was checked and what is the outcome?" value={incidentUpdate.resolution} onChange={event => setIncidentUpdate({ ...incidentUpdate, resolution: event.target.value })} /></label>
+                <button disabled={loading || incidentUpdate.resolution.trim().length < 5}>{loading ? "Saving…" : "Save incident update"}</button>
+              </form>
+            </div>
+          </div>
+        )}
       </section>
       <section id="trip-roster" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Scheduled trips">
         <div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Scheduled trips</h2></div><span className="count">{visibleTrips.length}</span></div>
@@ -457,4 +647,32 @@ function Stat({ label, value, total, ratio, note }: { label: string; value: numb
   return <article className="stat"><span>{label}</span><strong>{value}</strong><small>{note ?? (total === null ? "Across registered fleet" : `${total} registered`)}</small>{railWidth !== null && <div className="stat-rail" aria-hidden="true"><i style={{ width: `${railWidth}%` }} /></div>}</article>;
 }
 function Empty({ text }: { text: string }) { return <div className="empty">{text}</div>; }
+function formatMinor(amountMinor: number, currency: string | null) {
+  const formatted = (amountMinor / 100).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (currency) return `${currency} ${formatted}`;
+  return amountMinor === 0 ? "0.00" : `${formatted} (mixed currencies)`;
+}
+function formatRange(range: OperationsAnalytics["range"]) {
+  const start = new Date(range.from).toLocaleDateString("en-KE", { dateStyle: "medium" });
+  const end = new Date(range.to).toLocaleDateString("en-KE", { dateStyle: "medium" });
+  return `${start} to ${end} (${range.days} day${range.days === 1 ? "" : "s"})`;
+}
+function AlertRow({ alert, onNavigate }: { alert: OperationsAlert; onNavigate: () => void }) {
+  return <div className={`ops-alert ${alert.severity.toLowerCase()}`}>
+    <span className={`status-pill ${alert.severity.toLowerCase()}`}>{alert.severity}</span>
+    <div><strong>{alert.title}</strong><small>{alert.detail}</small><small className="muted">{new Date(alert.createdAt).toLocaleString("en-KE")}</small></div>
+    <a href={`#${alert.actionTarget}`} onClick={onNavigate}>{alert.actionLabel}</a>
+  </div>;
+}
+function ProgressBlock({ progress }: { progress: TripProgress }) {
+  const eta = progress.destinationEtaAt ? new Date(progress.destinationEtaAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" }) : null;
+  return <div className="trip-progress">
+    <div className="progress-meter" aria-hidden="true"><i style={{ width: `${progress.progressPercent ?? 0}%` }} /></div>
+    <p><strong>{progress.progressPercent === null ? "Progress unavailable" : `${progress.progressPercent}% of route`}</strong>{progress.remainingKm !== null ? ` · ${progress.remainingKm} km remaining` : ""}{progress.speedKph !== null ? ` · ${progress.speedKph} km/h` : ""}</p>
+    <p className="muted"><small>{progress.message}</small></p>
+    {progress.nextStage && <p><strong>Next:</strong> {progress.nextStage.name}{progress.nextStage.etaMinutes !== null ? ` · ~${progress.nextStage.etaMinutes} min` : ""}{progress.nextStage.etaAt ? ` (${new Date(progress.nextStage.etaAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })})` : ""}</p>}
+    {progress.destinationEtaMinutes !== null && <p className="muted"><small>Destination ETA ~{progress.destinationEtaMinutes} min{eta ? ` · ${eta}` : ""}</small></p>}
+    <span className={`badge schedule-${progress.scheduleStatus.toLowerCase()}`}>{progress.scheduleStatus.replace("_", " ")}{progress.startDelayMinutes !== null ? ` (${progress.startDelayMinutes > 0 ? "+" : ""}${progress.startDelayMinutes} min)` : ""}</span>
+  </div>;
+}
 export default App;

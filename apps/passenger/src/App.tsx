@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { FareQuote, PassengerTripSummary, PublicTripTrackingItem, UserSummary } from "@matatu/shared-types";
+import type { FareQuote, PassengerTripSummary, PublicTripTrackingItem, TripProgress, UserSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
@@ -55,6 +55,9 @@ function App() {
     location: item.location,
     isFresh: item.isFresh
   }));
+  const visibleTracking = trackingNetworkId === saccoId.trim() ? activeTracking : [];
+  const progressFor = (tripId: string): TripProgress | null => visibleTracking.find(item => item.tripId === tripId)?.progress ?? null;
+  const selectedProgress = selected ? progressFor(selected.id) : null;
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("Use a passenger account to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_passenger_token", result.accessToken); const profile = await api.me(); setUser(profile); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
   function signOut() { sessionStorage.removeItem("matatu_passenger_token"); api.setToken(undefined); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); }
   async function search(event?: React.FormEvent) { event?.preventDefault(); if (!saccoId) { setError("Enter a SACCO ID to search this network"); return; } setLoading(true); setError(null); setPaymentMessage(null); try { const result = await api.discoveryTrips(saccoId, from, to); setTrips(result); setSelected(result[0] ?? null); setBooking(null); setCapacity(null); setQuote(null); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to search trips"); } finally { setLoading(false); } }
@@ -113,12 +116,21 @@ function App() {
       <section className="results" aria-label="Journey search results">
         <div className="result-list" id="available-rides">
           <div className="list-head"><div><span className="kicker">AVAILABLE NOW</span><h2>{trips.length} {trips.length === 1 ? "ride" : "rides"} found</h2></div><span className="fresh"><span aria-hidden="true">●</span> Server data</span></div>
-          {trips.length ? trips.map(trip => <button className={`ride ${selected?.id === trip.id ? "chosen" : ""}`} onClick={() => selectTrip(trip)} key={trip.id}><span className="ride-time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.route.name}</strong><small>{trip.vehicle.plateNumber} · {trip.vehicle.vehicleClass ? trip.vehicle.vehicleClass.replace("_", " ") : "Matatu"}{trip.vehicle.modelName ? ` (${trip.vehicle.modelName})` : ""} · {trip.driver.user.displayName}</small></span><span className={`ride-state ${trip.status.toLowerCase()}`}>{trip.status === "IN_TRANSIT" ? "On route" : trip.status === "BOARDING" ? "Boarding" : "Scheduled"}</span></button>) : <div className="empty">Search for a pickup and destination to see approved rides.</div>}
+          {trips.length ? trips.map(trip => { const progress = progressFor(trip.id); return <button className={`ride ${selected?.id === trip.id ? "chosen" : ""}`} onClick={() => selectTrip(trip)} key={trip.id}><span className="ride-time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.route.name}</strong><small>{trip.vehicle.plateNumber} · {trip.vehicle.vehicleClass ? trip.vehicle.vehicleClass.replace("_", " ") : "Matatu"}{trip.vehicle.modelName ? ` (${trip.vehicle.modelName})` : ""} · {trip.driver.user.displayName}</small>{progress && <RideProgress progress={progress} />}</span><span className={`ride-state ${trip.status.toLowerCase()}`}>{trip.status === "IN_TRANSIT" ? "On route" : trip.status === "BOARDING" ? "Boarding" : "Scheduled"}</span></button>; }) : <div className="empty">Search for a pickup and destination to see approved rides.</div>}
         </div>
         <aside className="booking" id="booking-details">
           <span className="kicker">JOURNEY DETAILS</span>
           {selected ? <>
             <h2>{selected.route.origin} <span>→</span> {selected.route.destination}</h2>
+            {selectedProgress && <div className="live-progress">
+              <span className="kicker">LIVE TRIP</span>
+              <div className="progress-track" aria-hidden="true"><i style={{ width: `${selectedProgress.progressPercent ?? 0}%` }} /></div>
+              <strong>{selectedProgress.basis === "GPS" && selectedProgress.progressPercent !== null ? `${selectedProgress.progressPercent}% of the route complete` : "Live progress unavailable"}</strong>
+              <small>{selectedProgress.nextStage ? `Next stop: ${selectedProgress.nextStage.name}${selectedProgress.nextStage.etaMinutes !== null ? ` · about ${selectedProgress.nextStage.etaMinutes} min` : ""}` : selectedProgress.message}</small>
+              {selectedProgress.destinationEtaMinutes !== null && <small>Arrival at {selected.route.destination} in about {selectedProgress.destinationEtaMinutes} min{selectedProgress.destinationEtaAt ? ` (${new Date(selectedProgress.destinationEtaAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })})` : ""}</small>}
+              {selectedProgress.basis === "GPS" && selectedProgress.speedKph === null && <small className="progress-note">{selectedProgress.message}</small>}
+              <small className={`schedule-note ${selectedProgress.scheduleStatus.toLowerCase()}`}>Schedule: {selectedProgress.scheduleStatus.replace("_", " ")}{selectedProgress.startDelayMinutes !== null && selectedProgress.startDelayMinutes > 0 ? ` · started ${selectedProgress.startDelayMinutes} min late` : ""}</small>
+            </div>}
             <div className="availability"><strong>{capacity?.availableSeats ?? "—"}</strong><span>available seats<br /><small>of {capacity?.capacity ?? "—"}</small></span></div>
             <label>Pickup stage<select value={fromStage} onChange={e => setFromStage(e.target.value)}>{stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
             <label>Destination<select value={toStage} onChange={e => setToStage(e.target.value)}>{stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
@@ -152,10 +164,19 @@ function App() {
           <details><summary>M-Pesa says I paid, but my booking is still pending. What should I do?</summary><p>Do not pay again while the first payment is being checked. Keep your booking reference and M-Pesa receipt, then ask SACCO booking staff to check the payment. Never share your M-Pesa PIN or one-time code.</p></details>
           <details><summary>How can I speak to someone?</summary><p>For help with a fare, seat, or payment, contact the SACCO through its official customer-service channel or visit its booking counter. This app does not currently offer live chat. Share your booking reference, but never your PIN or one-time code.</p></details>
           <details><summary>What if seats or fares change?</summary><p>Capacity and fares are checked against current server data. If a request is declined, search again and choose another available trip.</p></details>
-          <details><summary>Can I see buses on a map?</summary><p>The map shows driver-reported GPS for in-transit buses in the selected SACCO. Updates arrive live when connected; positions older than 90 seconds are marked stale. A stale or missing position is not an ETA.</p></details>
+          <details><summary>Can I see buses on a map?</summary><p>The map shows driver-reported GPS for in-transit buses in the selected SACCO. Updates arrive live when connected; positions older than 90 seconds are marked stale. ETAs are estimated only when recent GPS and route stage coordinates are available — a stale or missing position is not an ETA.</p></details>
         </div>
       </section>
     </main>
   </div>;
+}
+function RideProgress({ progress }: { progress: TripProgress }) {
+  if (progress.basis !== "GPS") return <small className="ride-eta">{progress.message}</small>;
+  const parts = [
+    progress.progressPercent !== null ? `${progress.progressPercent}% along route` : null,
+    progress.nextStage ? `next stop ${progress.nextStage.name}` : null,
+    progress.destinationEtaMinutes !== null ? `arrival ~${progress.destinationEtaMinutes} min` : "ETA unavailable"
+  ].filter(Boolean);
+  return <small className="ride-eta">{parts.join(" · ")}</small>;
 }
 export default App;

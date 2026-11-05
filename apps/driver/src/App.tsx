@@ -2,37 +2,85 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { TripStatus, TripSummary, UserSummary } from "@matatu/shared-types";
+import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type QueuedBreadcrumb } from "./offlineQueue.js";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const transitions: Partial<Record<TripStatus, { label: string; next: "BOARDING" | "IN_TRANSIT" | "COMPLETED" }>> = { SCHEDULED: { label: "Start boarding", next: "BOARDING" }, BOARDING: { label: "Start trip", next: "IN_TRANSIT" }, IN_TRANSIT: { label: "Complete trip", next: "COMPLETED" } };
-type GpsBreadcrumb = { clientEventId: string; latitude: number; longitude: number; accuracyM?: number; recordedAt: string };
 
 function App() {
   const [depthMode, setDepthMode] = useState<DepthMode>(readDepthMode);
   const [user, setUser] = useState<UserSummary | null>(null); const [trips, setTrips] = useState<TripSummary[]>([]); const [active, setActive] = useState<TripSummary | null>(null); const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? "");
   const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false); const [gps, setGps] = useState<"off" | "fresh" | "error">("off"); const watch = useRef<number | null>(null);
   const [position, setPosition] = useState<{ tripId: string; latitude: number; longitude: number; recordedAt: string } | null>(null);
-  const offlineQueue = useRef(new Map<string, GpsBreadcrumb[]>());
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const flushing = useRef(false);
+  const activeContext = useRef<{ tripId: string; saccoId: string } | null>(null);
   useEffect(() => {
     document.documentElement.dataset.depthMode = depthMode;
     localStorage.setItem("matatu-os-depth-mode", depthMode);
   }, [depthMode]);
+  useEffect(() => {
+    activeContext.current = active?.status === "IN_TRANSIT" && saccoId ? { tripId: active.id, saccoId } : null;
+  }, [active, saccoId]);
+  useEffect(() => {
+    const flushCurrent = () => { const context = activeContext.current; if (context) void flushTripQueue(context.tripId, context.saccoId); };
+    window.addEventListener("online", flushCurrent);
+    const interval = window.setInterval(flushCurrent, 30_000);
+    return () => { window.removeEventListener("online", flushCurrent); window.clearInterval(interval); };
+  }, []);
   useEffect(() => { const token = sessionStorage.getItem("matatu_driver_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (profile.role !== "DRIVER") { signOut(); setError("Use a driver account to access this app."); return; } setUser(profile); const id = import.meta.env.VITE_SACCO_ID ?? profile.memberships.find(m => m.status === "ACTIVE")?.saccoId; if (id) { setSaccoId(id); void loadTrips(id); } }).catch(signOut); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
-  async function loadTrips(id: string) { setLoading(true); setError(null); try { const result = await api.trips(id); setTrips(result); const selected = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.id === active?.id) ?? result[0] ?? null; setActive(selected); if (selected?.status === "IN_TRANSIT") startGps(selected, id); else if (watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to load assigned trips"); } finally { setLoading(false); } }
+  async function loadTrips(id: string) { setLoading(true); setError(null); try { const result = await api.trips(id); setTrips(result); const selected = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.id === active?.id) ?? result[0] ?? null; setActive(selected); for (const trip of result) { if (trip.status === "IN_TRANSIT") void flushTripQueue(trip.id, id); else void purgeTripQueue(trip.id); } if (selected?.status === "IN_TRANSIT") { startGps(selected, id); setQueuedCount(await countQueued(selected.id)); } else if (watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setQueuedCount(0); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to load assigned trips"); } finally { setLoading(false); } }
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (result.user.role !== "DRIVER") throw new Error("Use a driver account to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_driver_token", result.accessToken); const profile = await api.me(); setUser(profile); const id = import.meta.env.VITE_SACCO_ID ?? profile.memberships.find(m => m.status === "ACTIVE")?.saccoId; if (!id) throw new Error("No active SACCO membership is assigned to this driver"); setSaccoId(id); await loadTrips(id); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); }
-  async function changeStatus(next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") { if (!active) return; setLoading(true); setError(null); try { const updated = await api.updateTripStatus(saccoId, active.id, next); setActive(updated); setTrips(items => items.map(item => item.id === updated.id ? updated : item)); if (next === "IN_TRANSIT") startGps(updated, saccoId); if (next === "COMPLETED" && watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setPosition(null); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Trip update failed"); } finally { setLoading(false); } }
+  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); }
+  async function changeStatus(next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") {
+    if (!active) return;
+    setLoading(true); setError(null);
+    try {
+      if (next === "COMPLETED") {
+        const flushed = await flushTripQueue(active.id, saccoId);
+        if (flushed.remaining > 0) {
+          await purgeTripQueue(active.id);
+          setQueueNotice(`${flushed.remaining} queued GPS point${flushed.remaining === 1 ? "" : "s"} could not be uploaded before completion and were discarded.`);
+        }
+        setQueuedCount(0);
+      }
+      const updated = await api.updateTripStatus(saccoId, active.id, next);
+      setActive(updated);
+      setTrips(items => items.map(item => item.id === updated.id ? updated : item));
+      if (next === "IN_TRANSIT") { startGps(updated, saccoId); setQueuedCount(await countQueued(updated.id)); }
+      if (next === "COMPLETED" && watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setPosition(null); }
+    } catch (cause) {
+      setError(cause instanceof ApiClientError ? cause.message : "Trip update failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function flushTripQueue(tripId: string, workspaceId: string) {
+    if (flushing.current) return { sent: 0, remaining: await countQueued(tripId) };
+    flushing.current = true; setQueueBusy(true);
+    try {
+      const result = await flushQueue(tripId, async items => { await api.reportLocationBatch(workspaceId, tripId, items); });
+      if (activeContext.current?.tripId === tripId) setQueuedCount(result.remaining);
+      if (result.sent > 0) setQueueNotice(`${result.sent} queued GPS point${result.sent === 1 ? "" : "s"} uploaded.`);
+      return result;
+    } finally {
+      flushing.current = false; setQueueBusy(false);
+    }
+  }
   function startGps(trip: TripSummary, workspaceId: string) {
     if (!navigator.geolocation) { setGps("error"); setError("This device does not provide browser GPS."); return; }
     if (watch.current !== null) navigator.geolocation.clearWatch(watch.current);
+    void flushTripQueue(trip.id, workspaceId);
 
     watch.current = navigator.geolocation.watchPosition(position => {
       setGps("fresh");
       setPosition({ tripId: trip.id, latitude: position.coords.latitude, longitude: position.coords.longitude, recordedAt: new Date(position.timestamp).toISOString() });
-      const breadcrumb = {
+      const breadcrumb: QueuedBreadcrumb = {
         clientEventId: crypto.randomUUID(),
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
@@ -40,22 +88,15 @@ function App() {
         recordedAt: new Date(position.timestamp).toISOString()
       };
 
-      // Attempt immediate send; if offline or network fails, buffer to queue
       api.reportLocation(workspaceId, trip.id, breadcrumb)
-        .then(() => {
-          // If queue has buffered points from previous dead-zones, flush them in batch
-          const buffered = offlineQueue.current.get(trip.id) ?? [];
-          if (buffered.length > 0) {
-            offlineQueue.current.delete(trip.id);
-            void api.reportLocationBatch(workspaceId, trip.id, buffered).catch(() => {
-              const newer = offlineQueue.current.get(trip.id) ?? [];
-              offlineQueue.current.set(trip.id, [...buffered, ...newer].slice(-500));
-            });
-          }
+        .then(async () => {
+          const pending = await countQueued(trip.id);
+          if (pending > 0) void flushTripQueue(trip.id, workspaceId);
+          else if (activeContext.current?.tripId === trip.id) setQueuedCount(0);
         })
-        .catch(() => {
-          const buffered = offlineQueue.current.get(trip.id) ?? [];
-          offlineQueue.current.set(trip.id, [...buffered, breadcrumb].slice(-500));
+        .catch(async () => {
+          await enqueueBreadcrumb(trip.id, breadcrumb);
+          if (activeContext.current?.tripId === trip.id) setQueuedCount(await countQueued(trip.id));
           setGps("error");
         });
     }, () => { setGps("error"); }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
@@ -86,7 +127,7 @@ function App() {
       <section className="driver-stats" aria-label="Assigned trip summary">
         <article className="driver-stat"><span>Assigned trips</span><strong>{trips.length}</strong><small>Trips returned for your account</small></article>
         <article className="driver-stat"><span>In progress</span><strong>{activeTripCount}</strong><small>Boarding or in transit</small></article>
-        <article className="driver-stat"><span>GPS reporting</span><strong>{gps === "fresh" ? "Live" : gps === "error" ? "Check" : "Standby"}</strong><small>{gps === "fresh" ? "Recent location received" : gps === "error" ? "Permission or network needs attention" : "Starts during an in-transit trip"}</small></article>
+        <article className="driver-stat"><span>GPS reporting</span><strong>{gps === "fresh" ? "Live" : gps === "error" ? "Check" : "Standby"}</strong><small>{queuedCount > 0 ? `${queuedCount} point${queuedCount === 1 ? "" : "s"} queued for upload` : gps === "fresh" ? "Recent location received" : gps === "error" ? "Permission or network needs attention" : "Starts during an in-transit trip"}</small></article>
         <article className="driver-stat"><span>Next departure</span><strong>{nextTrip ? new Date(nextTrip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" }) : "—"}</strong><small>{nextTrip ? "Scheduled assignment" : "No scheduled trip"}</small></article>
       </section>
       <section className="driver-layout">
@@ -111,7 +152,7 @@ function App() {
           </section>
           <section className="driver-location-panel" aria-label="Location reporting information">
             <span className="location-symbol" aria-hidden="true">⌖</span>
-            <div><span className="kicker">LOCATION SHARING</span><h2>{gps === "fresh" ? "Location update received" : gps === "error" ? "GPS needs attention" : "Trip location is on standby"}</h2><p>Location is reported for your assigned trip only while it is in transit. Passengers can see locations for in-transit buses in this SACCO.</p></div>
+            <div><span className="kicker">LOCATION SHARING</span><h2>{gps === "fresh" ? "Location update received" : gps === "error" ? "GPS needs attention" : "Trip location is on standby"}</h2><p>Location is reported for your assigned trip only while it is in transit. Passengers can see locations for in-transit buses in this SACCO.</p><p className="queue-status" role="status">{queueBusy ? "Uploading saved GPS points…" : queuedCount > 0 ? `${queuedCount} GPS point${queuedCount === 1 ? "" : "s"} saved on this device and waiting for network.` : "No GPS points are waiting to upload."}</p>{queueNotice && <p className="muted"><small>{queueNotice}</small></p>}</div>
           </section>
         </div>
         <aside className="driver-sidebar">
@@ -119,12 +160,12 @@ function App() {
             <div className="section-head list-head"><div><span className="kicker">ROSTER</span><h2>Assigned trips</h2></div><span className="badge">{trips.length}</span></div>
             {trips.length ? <div className="trip-list">{trips.map(trip => <button className={`trip-row ${active?.id === trip.id ? "chosen" : ""}`} key={trip.id} onClick={() => setActive(trip)}><span className="time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.status.replace("_", " ")}</strong><small>Vehicle {trip.vehicleId.slice(0, 8)}</small></span><span>›</span></button>)}</div> : <div className="empty">{loading ? "Loading trip roster…" : "Your assigned trip list will appear here."}</div>}
           </section>
-          <p className="safety">Keep the app open during a trip. Unsent browser GPS points are temporary and can be lost if the page closes or refreshes. Follow your SACCO’s safety procedures.</p>
+          <p className="safety">Keep the app open during a trip. If the network drops, GPS points are saved on this device and uploaded automatically when the connection returns. Points still queued when a trip ends are discarded. Follow your SACCO’s safety procedures.</p>
           <section className="support-panel" aria-labelledby="support-title">
             <div className="support-heading"><span className="kicker">PREFERENCES & GUIDANCE</span><h2 id="support-title">Settings & help</h2></div>
             <div className="support-settings"><label htmlFor="depth-mode">Interface depth</label><select id="depth-mode" value={depthMode} onChange={event => setDepthMode(event.currentTarget.value === "enhanced" ? "enhanced" : "standard")}><option value="standard">Standard</option><option value="enhanced">Enhanced 3D depth</option></select><p>Enhanced depth adds stronger layered surfaces. Reduced-motion preferences are respected.</p></div>
             <div className="help-list">
-              <details><summary>When does GPS tracking run?</summary><p>Location is shared only while your assigned trip is in transit. Your browser must permit location access and stay open; this browser app’s offline queue is temporary.</p></details>
+              <details><summary>When does GPS tracking run?</summary><p>Location is shared only while your assigned trip is in transit. Your browser must permit location access and stay open. Points captured without a network connection are stored on this device and uploaded in batches once the connection returns.</p></details>
               <details><summary>What should I do if GPS needs attention?</summary><p>Check device location permission, signal, and network access. Follow SACCO procedures and do not use the phone while driving.</p></details>
               <details><summary>Who can see my location?</summary><p>Passengers signed into this SACCO’s network can see positions for buses marked in transit. Other operational views require SACCO access. Sign out on shared devices.</p></details>
             </div>

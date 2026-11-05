@@ -1141,3 +1141,65 @@ body {
     transition-duration: .01ms !important;
   }
 }
+
+/* Live trip progress */
+.passenger-shell .ride-eta {
+  margin-top: 4px;
+  color: var(--emerald, #0d6b52);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.passenger-shell .live-progress {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid rgba(13, 138, 102, .22);
+  border-radius: 11px;
+  background: linear-gradient(160deg, #eef7f1, #e2efe7);
+}
+
+.passenger-shell .live-progress .kicker {
+  margin: 0;
+  color: #0d6b52;
+}
+
+.passenger-shell .live-progress strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.passenger-shell .live-progress small {
+  color: #4b6259;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.passenger-shell .live-progress .schedule-note.late {
+  color: #b45309;
+}
+
+.passenger-shell .live-progress .schedule-note.unknown {
+  color: var(--faint);
+}
+
+.passenger-shell .progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #d6e6dc;
+  overflow: hidden;
+}
+
+.passenger-shell .progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #0d8a66, #8cc9a8);
+}
+
+.passenger-shell .live-progress .progress-note {
+  color: #8a5a12;
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
