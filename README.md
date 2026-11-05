@@ -55,6 +55,21 @@ corepack pnpm apps:desktop
 
 This command starts the local services if they are not already responding, then opens the four dashboard windows. It requires Microsoft Edge and the local PostgreSQL database/configuration. These PWAs are online-only: they do not cache authenticated pages or operational data, and the local API and database must be available.
 
+### Open the apps from a phone, tablet, or another computer
+
+In development the four apps bind to `0.0.0.0` and derive the API host from the page URL, so any device on the same Wi-Fi can use them. Find this computer's LAN address with `ipconfig` (for example `192.168.1.6`) and open:
+
+| App | LAN URL |
+|---|---|
+| Platform creator | `http://<lan-ip>:3000` |
+| SACCO admin | `http://<lan-ip>:3001` |
+| Driver | `http://<lan-ip>:3002` |
+| Passenger | `http://<lan-ip>:3003` |
+
+The API is at `http://<lan-ip>:8080`. Development CORS accepts private network origins (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, any port); production still requires the exact `WEB_ORIGIN`.
+
+Each device signs in separately — sessions live in that browser's `sessionStorage`. Windows Firewall may ask to allow Node.js on first inbound access. Plain HTTP is enough to browse and log in, but browser geolocation and PWA installation require a secure context, so driver GPS and "Install this site as an app" need HTTPS (or `localhost`) on phones and tablets.
+
 ### Native driver app
 
 The Expo driver app is started separately from the browser apps:

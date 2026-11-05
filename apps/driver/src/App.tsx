@@ -5,7 +5,8 @@ import type { BoardingVerification, TripManifest, TripStatus, TripSummary, UserS
 import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type QueuedBreadcrumb } from "./offlineQueue.js";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
-const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
+const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
+const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const transitions: Partial<Record<TripStatus, { label: string; next: "BOARDING" | "IN_TRANSIT" | "COMPLETED" }>> = { SCHEDULED: { label: "Start boarding", next: "BOARDING" }, BOARDING: { label: "Start trip", next: "IN_TRANSIT" }, IN_TRANSIT: { label: "Complete trip", next: "COMPLETED" } };
@@ -195,7 +196,7 @@ function App() {
                 title="Your live trip location"
                 items={mapItems}
                 saccoId={saccoId}
-                apiBaseUrl={import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080"}
+                apiBaseUrl={apiBaseUrl}
                 token={sessionStorage.getItem("matatu_driver_token") ?? ""}
                 emptyMessage="Your map becomes available when your assigned trip is in transit."
                 tileUrl={import.meta.env.VITE_MAP_TILE_URL}

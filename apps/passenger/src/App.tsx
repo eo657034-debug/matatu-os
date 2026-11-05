@@ -4,7 +4,8 @@ import type { LiveTripMapItem } from "@matatu/maps";
 import type { BookingDetail, FareQuote, PassengerTripSummary, PublicTripTrackingItem, TripProgress, TripSeatMap, UserSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
-const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
+const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
+const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 function money(minor: number | null | undefined, currency = "KES") { return minor == null ? "—" : new Intl.NumberFormat("en-KE", { style: "currency", currency }).format(minor / 100); }
@@ -252,7 +253,7 @@ function App() {
             title="Buses in transit"
             items={mapItems}
             saccoId={saccoId.trim()}
-            apiBaseUrl={import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080"}
+            apiBaseUrl={apiBaseUrl}
             token={sessionStorage.getItem("matatu_passenger_token") ?? ""}
             emptyMessage="No buses are currently reporting an in-transit location for this network."
             tileUrl={import.meta.env.VITE_MAP_TILE_URL}

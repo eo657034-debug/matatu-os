@@ -30,11 +30,14 @@ export function createApp(): Express {
       ? [3000, 3001, 3002, 3003, 5173, 5174, 5175, 5176].flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`])
       : [])
   ]);
+  // Development-only: allow the same apps when opened from a phone or tablet on the local network.
+  const lanOriginPattern = /^https?:\/\/(10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?::\d+)?$/;
+  const originAllowed = (origin: string) => allowedOrigins.has(origin) || (env.NODE_ENV === "development" && lanOriginPattern.test(origin));
   app.disable("x-powered-by");
   app.set("trust proxy", env.TRUST_PROXY);
   app.use(helmet());
-  app.use((req, res, next) => { const origin = req.header("origin"); if (origin && !allowedOrigins.has(origin)) { res.status(403).json({ error: { code: "CORS_ORIGIN_DENIED", message: "Origin is not allowed" } }); return; } next(); });
-  app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)), credentials: true, exposedHeaders: ["X-Request-Id"] }));
+  app.use((req, res, next) => { const origin = req.header("origin"); if (origin && !originAllowed(origin)) { res.status(403).json({ error: { code: "CORS_ORIGIN_DENIED", message: "Origin is not allowed" } }); return; } next(); });
+  app.use(cors({ origin: (origin, callback) => callback(null, !origin || originAllowed(origin)), credentials: true, exposedHeaders: ["X-Request-Id"] }));
   app.use((req, res, next) => { const requestId = req.header("x-request-id")?.trim() || randomUUID(); res.setHeader("X-Request-Id", requestId); next(); });
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many login attempts. Please wait before retrying." }, skipSuccessfulRequests: true });
   const refreshLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many refresh attempts. Please try again later." } });
