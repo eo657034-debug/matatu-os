@@ -533,3 +533,240 @@
     transition-duration: .01ms;
   }
 }
+
+/* Seat selection */
+.seat-picker {
+  display: grid;
+  gap: 9px;
+  margin-top: 16px;
+  padding: 15px;
+  border: 1px solid #f0e4da;
+  border-radius: 13px;
+  background: linear-gradient(160deg, #fffdfb, #fff7f1);
+}
+
+.seat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.seat-head .kicker {
+  margin: 0;
+}
+
+.seat-head small {
+  color: #8c7f74;
+  font-size: 11px;
+}
+
+.seat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 4px 18px;
+}
+
+.seat-grid .seat {
+  aspect-ratio: 1;
+  min-height: 38px;
+  border: 1px solid #e5d7cb;
+  border-radius: 11px;
+  background: #fff;
+  color: #3c4a44;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform .15s ease, border-color .15s ease, background .15s ease;
+}
+
+.seat-grid .seat:hover:not(:disabled) {
+  border-color: #e96837;
+  transform: translateY(-1px);
+}
+
+.seat-grid .seat.selected {
+  border-color: #d85f30;
+  background: linear-gradient(150deg, #f68a57, #e96837);
+  color: #fff;
+  box-shadow: 0 6px 14px #e9683733;
+}
+
+.seat-grid .seat.occupied {
+  border-style: dashed;
+  border-color: #ddd5cc;
+  background: repeating-linear-gradient(135deg, #f4f1ee, #f4f1ee 5px, #ece7e1 5px, #ece7e1 10px);
+  color: #b2a79d;
+  cursor: not-allowed;
+}
+
+.seat-note {
+  color: #8c827a;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* Ticket wallet */
+.passenger-tickets {
+  margin-top: 20px;
+  padding: 22px;
+  background: #fff;
+  border: 1px solid #f0e4da;
+  border-radius: 18px;
+}
+
+.refresh-tickets {
+  border: 1px solid #ecdccf;
+  border-radius: 9px;
+  background: #fff;
+  color: #b7643c;
+  padding: 8px 13px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.refresh-tickets:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.ticket-message {
+  margin: 0 0 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: #f4fbf5;
+  color: #2b7a4b;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.ticket-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  gap: 13px;
+}
+
+.ticket-card {
+  display: grid;
+  gap: 7px;
+  padding: 16px;
+  border: 1px solid #efe3d8;
+  border-radius: 14px;
+  background: linear-gradient(160deg, #fffdfb, #fbf6f1);
+}
+
+.ticket-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ticket-card-head .kicker {
+  margin: 0 0 3px;
+}
+
+.ticket-card h3 {
+  margin: 0;
+  font-size: 17px;
+  letter-spacing: .04em;
+  color: #263b35;
+}
+
+.ticket-card p {
+  margin: 0;
+  color: #7d756d;
+  font-size: 12px;
+}
+
+.ticket-card .ticket-note {
+  color: #9c6b22;
+  font-weight: 700;
+}
+
+.ticket-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.ticket-actions button {
+  border: 0;
+  border-radius: 9px;
+  background: #e96837;
+  color: #fff;
+  padding: 9px 13px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.ticket-actions button:disabled {
+  opacity: .6;
+  cursor: default;
+}
+
+.ticket-actions button.plain {
+  background: #fff;
+  color: #b7643c;
+  border: 1px solid #ecd7c9;
+}
+
+.boarding-code {
+  display: grid;
+  gap: 6px;
+  padding: 11px;
+  border-radius: 10px;
+  background: #243a34;
+  color: #d8efe1;
+}
+
+.boarding-code > span {
+  font-size: 9px;
+  letter-spacing: .14em;
+  font-weight: 850;
+  color: #93c9ac;
+}
+
+.boarding-code code {
+  overflow-wrap: anywhere;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #f4fff9;
+}
+
+.boarding-code .ticket-actions button {
+  background: #3c5a50;
+  color: #eaf5ee;
+  padding: 7px 11px;
+}
+
+.refund-confirm {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff5ef;
+  border: 1px solid #f2d8c9;
+}
+
+.refund-confirm small {
+  color: #995c3b;
+  font-size: 11px;
+}
+
+@media (max-width: 570px) {
+  .passenger-tickets {
+    padding: 16px;
+  }
+
+  .seat-grid {
+    padding: 2px 6px;
+  }
+}

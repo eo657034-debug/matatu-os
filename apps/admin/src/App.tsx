@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { DailyOperationsRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
+import type { BoardingVerification, DailyOperationsRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
@@ -43,6 +43,11 @@ function App() {
   const [tripDraft, setTripDraft] = useState({ routeId: "", vehicleId: "", driverId: "", scheduledAt: "" });
   const [selectedManifest, setSelectedManifest] = useState<TripManifest | null>(null);
   const [manifestLoading, setManifestLoading] = useState(false);
+  const [boardingCode, setBoardingCode] = useState("");
+  const [boardingSeats, setBoardingSeats] = useState("");
+  const [boardingResult, setBoardingResult] = useState<BoardingVerification | null>(null);
+  const [boardingError, setBoardingError] = useState<string | null>(null);
+  const [boardingBusy, setBoardingBusy] = useState(false);
   const [ledgerSummary, setLedgerSummary] = useState<FinancialLedgerSummary | null>(null);
   const [ledgerEntries, setLedgerEntries] = useState<FinancialLedgerEntry[]>([]);
   const [payoutsList, setPayoutsList] = useState<PayoutSummary[]>([]);
@@ -311,6 +316,7 @@ function App() {
 
   async function viewManifest(tripId: string) {
     setManifestLoading(true); setError(null);
+    setBoardingCode(""); setBoardingSeats(""); setBoardingResult(null); setBoardingError(null);
     try {
       const manifest = await api.tripManifest(saccoId, tripId);
       setSelectedManifest(manifest);
@@ -318,6 +324,27 @@ function App() {
       setError(cause instanceof ApiClientError ? cause.message : "Unable to load passenger manifest");
     } finally {
       setManifestLoading(false);
+    }
+  }
+
+  function closeManifest() {
+    setSelectedManifest(null); setBoardingCode(""); setBoardingSeats(""); setBoardingResult(null); setBoardingError(null);
+  }
+
+  async function verifyBoardingPass(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedManifest) return;
+    setBoardingBusy(true); setBoardingError(null); setBoardingResult(null);
+    try {
+      const seatNumbers = boardingSeats.split(",").map(value => Number(value.trim())).filter(value => Number.isInteger(value) && value > 0);
+      const result = await api.verifyBoardingPass(saccoId, selectedManifest.tripId, { token: boardingCode.trim(), ...(seatNumbers.length ? { seatNumbers } : {}) });
+      setBoardingResult(result);
+      setBoardingCode(""); setBoardingSeats("");
+      setSelectedManifest(await api.tripManifest(saccoId, selectedManifest.tripId));
+    } catch (cause) {
+      setBoardingError(cause instanceof ApiClientError ? cause.message : "Unable to verify the boarding pass");
+    } finally {
+      setBoardingBusy(false);
     }
   }
 
@@ -598,21 +625,30 @@ function App() {
                   <h3>{selectedManifest.route.name} · {selectedManifest.vehicle.plateNumber}</h3>
                   <small>Driver: {selectedManifest.driver.name} ({selectedManifest.driver.phone}) · Departure: {new Date(selectedManifest.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</small>
                 </div>
-                <button type="button" className="link" onClick={() => setSelectedManifest(null)}>✕ Close</button>
+                <button type="button" className="link" onClick={closeManifest}>✕ Close</button>
               </div>
               <p><strong>Total passengers:</strong> {selectedManifest.summary.totalPassengers} ({selectedManifest.summary.totalSeatsBooked}/{selectedManifest.summary.capacity} seats confirmed)</p>
               {selectedManifest.passengers.length > 0 ? (
                 <table className="data-table">
-                  <thead><tr><th>Ref</th><th>Passenger</th><th>Phone</th><th>Seats</th><th>Boarding</th><th>Alighting</th><th>Source</th></tr></thead>
+                  <thead><tr><th>Ref</th><th>Passenger</th><th>Phone</th><th>Seats</th><th>Boarding</th><th>Status</th><th>Alighting</th><th>Source</th></tr></thead>
                   <tbody>
                     {selectedManifest.passengers.map(p => (
-                      <tr key={p.bookingReference}><td><code>{p.bookingReference}</code></td><td>{p.passengerName}</td><td>{p.passengerPhone}</td><td>{p.seats}</td><td>{p.fromStage}</td><td>{p.toStage}</td><td><span className="badge">{p.source}</span></td></tr>
+                      <tr key={p.bookingReference}><td><code>{p.bookingReference}</code></td><td>{p.passengerName}</td><td>{p.passengerPhone}</td><td>{p.seatNumbers.length ? p.seatNumbers.join(", ") : p.seats}</td><td>{p.fromStage}</td><td><span className="badge">{p.boardingStatus.replace("_", " ")}</span></td><td>{p.toStage}</td><td><span className="badge">{p.source}</span></td></tr>
                     ))}
                   </tbody>
                 </table>
               ) : (
                 <p className="muted">No confirmed passengers on this trip yet.</p>
               )}
+              <form className="manage-form" onSubmit={event => void verifyBoardingPass(event)}>
+                <h3>Verify boarding pass</h3>
+                <p className="muted" style={{ gridColumn: "1/-1", margin: 0 }}>Paste the code shown on the passenger ticket. Verification succeeds only while the trip is boarding.</p>
+                <label>Boarding code<input value={boardingCode} onChange={event => setBoardingCode(event.target.value)} required placeholder="matatu1.…" autoComplete="off" /></label>
+                <label>Seat numbers (optional)<input value={boardingSeats} onChange={event => setBoardingSeats(event.target.value)} placeholder="e.g. 3, 4" autoComplete="off" /></label>
+                <button type="submit" disabled={boardingBusy || !boardingCode.trim()}>{boardingBusy ? "Verifying…" : "Verify boarding"}</button>
+                {boardingError && <p role="alert" className="notice error" style={{ gridColumn: "1/-1", margin: 0 }}>{boardingError}</p>}
+                {boardingResult && <p role="status" className="notice success" style={{ gridColumn: "1/-1", margin: 0 }}><strong>{boardingResult.alreadyBoarded ? "Already boarded" : "Boarding verified"}</strong> · {boardingResult.passengerName} · seats {boardingResult.seatNumbers.join(", ")} · {boardingResult.bookingReference}</p>}
+              </form>
             </div>
           </div>
         )}

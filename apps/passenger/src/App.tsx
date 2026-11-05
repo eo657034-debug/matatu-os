@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { FareQuote, PassengerTripSummary, PublicTripTrackingItem, TripProgress, UserSummary } from "@matatu/shared-types";
+import type { BookingDetail, FareQuote, PassengerTripSummary, PublicTripTrackingItem, TripProgress, TripSeatMap, UserSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const api = new MatatuApiClient({ baseUrl: import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8080" });
@@ -11,7 +11,18 @@ function money(minor: number | null | undefined, currency = "KES") { return mino
 
 function App() {
   const [depthMode, setDepthMode] = useState<DepthMode>(readDepthMode);
-  const [user, setUser] = useState<UserSummary | null>(null); const [trips, setTrips] = useState<PassengerTripSummary[]>([]); const [selected, setSelected] = useState<PassengerTripSummary | null>(null); const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? ""); const [fromStage, setFromStage] = useState(""); const [toStage, setToStage] = useState(""); const [capacity, setCapacity] = useState<{ availableSeats: number; capacity: number } | null>(null); const [quote, setQuote] = useState<FareQuote | null>(null); const [booking, setBooking] = useState<{ reference: string; id: string } | null>(null); const [paymentMessage, setPaymentMessage] = useState<string | null>(null); const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
+  const [user, setUser] = useState<UserSummary | null>(null); const [trips, setTrips] = useState<PassengerTripSummary[]>([]); const [selected, setSelected] = useState<PassengerTripSummary | null>(null); const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? ""); const [fromStage, setFromStage] = useState(""); const [toStage, setToStage] = useState(""); const [capacity, setCapacity] = useState<{ availableSeats: number; capacity: number } | null>(null); const [quote, setQuote] = useState<FareQuote | null>(null); const [booking, setBooking] = useState<{ reference: string; id: string; seatNumbers?: number[] } | null>(null); const [paymentMessage, setPaymentMessage] = useState<string | null>(null); const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
+  const [seatMap, setSeatMap] = useState<TripSeatMap | null>(null);
+  const [selectedSeat, setSelectedSeat] = useState<number | null>(null);
+  const [seatVersion, setSeatVersion] = useState(0);
+  const [bookings, setBookings] = useState<BookingDetail[]>([]);
+  const [bookingsLoading, setBookingsLoading] = useState(false);
+  const [bookingsError, setBookingsError] = useState<string | null>(null);
+  const [ticketsVersion, setTicketsVersion] = useState(0);
+  const [passBusyId, setPassBusyId] = useState<string | null>(null);
+  const [refundConfirmId, setRefundConfirmId] = useState<string | null>(null);
+  const [refundBusyId, setRefundBusyId] = useState<string | null>(null);
+  const [ticketMessage, setTicketMessage] = useState<string | null>(null);
   const [activeTracking, setActiveTracking] = useState<PublicTripTrackingItem[]>([]);
   const [trackingNetworkId, setTrackingNetworkId] = useState("");
   const [trackingError, setTrackingError] = useState<string | null>(null);
@@ -59,7 +70,7 @@ function App() {
   const progressFor = (tripId: string): TripProgress | null => visibleTracking.find(item => item.tripId === tripId)?.progress ?? null;
   const selectedProgress = selected ? progressFor(selected.id) : null;
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("Use a passenger account to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_passenger_token", result.accessToken); const profile = await api.me(); setUser(profile); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_passenger_token"); api.setToken(undefined); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); }
+  function signOut() { sessionStorage.removeItem("matatu_passenger_token"); api.setToken(undefined); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); setSeatMap(null); setSelectedSeat(null); setBookings([]); setBookingsError(null); setTicketMessage(null); setRefundConfirmId(null); }
   async function search(event?: React.FormEvent) { event?.preventDefault(); if (!saccoId) { setError("Enter a SACCO ID to search this network"); return; } setLoading(true); setError(null); setPaymentMessage(null); try { const result = await api.discoveryTrips(saccoId, from, to); setTrips(result); setSelected(result[0] ?? null); setBooking(null); setCapacity(null); setQuote(null); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to search trips"); } finally { setLoading(false); } }
   function selectTrip(trip: PassengerTripSummary) { if (selected?.id !== trip.id) { setBooking(null); setCapacity(null); setQuote(null); setPaymentMessage(null); } setSelected(trip); }
   useEffect(() => {
@@ -74,6 +85,30 @@ function App() {
     return () => { active = false; };
   }, [selected, saccoId]);
   useEffect(() => {
+    if (!selected || !canQuote) { setSeatMap(null); setSelectedSeat(null); return; }
+    let active = true;
+    setSeatMap(null);
+    void api.tripSeats(saccoId, selected.id, { fromStageId: fromStage, toStageId: toStage })
+      .then(result => {
+        if (!active) return;
+        setSeatMap(result);
+        setSelectedSeat(current => (current !== null && result.availableSeatNumbers.includes(current) ? current : null));
+      })
+      .catch(cause => { if (active) setError(cause instanceof ApiClientError ? cause.message : "Unable to load the seat map"); });
+    return () => { active = false; };
+  }, [selected, canQuote, fromStage, toStage, saccoId, seatVersion]);
+  useEffect(() => {
+    if (!user || !saccoId.trim()) { setBookings([]); setBookingsError(null); return; }
+    let active = true;
+    setBookingsLoading(true);
+    setBookingsError(null);
+    void api.myBookings(saccoId.trim())
+      .then(result => { if (active) setBookings(result); })
+      .catch(cause => { if (active) setBookingsError(cause instanceof ApiClientError ? cause.message : "Unable to load your tickets"); })
+      .finally(() => { if (active) setBookingsLoading(false); });
+    return () => { active = false; };
+  }, [user, saccoId, ticketsVersion]);
+  useEffect(() => {
     if (!canQuote || !selected) { setQuote(null); return; }
     let active = true;
     setQuote(null);
@@ -83,8 +118,40 @@ function App() {
       .catch(cause => { if (active) setError(cause instanceof ApiClientError ? cause.message : "Unable to load the fare"); });
     return () => { active = false; };
   }, [canQuote, fromStage, toStage, selected, saccoId]);
-  async function reserve() { if (!selected || !canQuote || !quote?.currentFare) { setError("Choose valid pickup and destination stages with an active fare"); return; } setLoading(true); setError(null); setPaymentMessage(null); try { const result = await api.createBooking(saccoId, selected.id, { seats: 1, fromStageId: fromStage, toStageId: toStage, idempotencyKey: crypto.randomUUID() + crypto.randomUUID() }); setBooking({ reference: result.reference, id: result.id }); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to reserve this journey"); } finally { setLoading(false); } }
-  async function pay() { if (!selected || !booking || !phone) { setError("Enter the M-Pesa phone number used for payment"); return; } setLoading(true); setError(null); try { const result = await api.initiateMpesa(saccoId, selected.id, booking.id, phone, crypto.randomUUID() + crypto.randomUUID()); setPaymentMessage(result.status === "VERIFIED" ? "Demo checkout approved. Your booking is confirmed for this trip." : "Payment request sent. Your booking remains reserved while the callback confirms payment."); setError(null); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to start M-Pesa payment"); } finally { setLoading(false); } }
+  async function reserve() { if (!selected || !canQuote || !quote?.currentFare) { setError("Choose valid pickup and destination stages with an active fare"); return; } setLoading(true); setError(null); setPaymentMessage(null); setTicketMessage(null); try { const result = await api.createBooking(saccoId, selected.id, { seats: 1, fromStageId: fromStage, toStageId: toStage, idempotencyKey: crypto.randomUUID() + crypto.randomUUID(), ...(selectedSeat ? { seatNumbers: [selectedSeat] } : {}) }); setBooking({ reference: result.reference, id: result.id, ...(result.seatNumbers?.length ? { seatNumbers: result.seatNumbers } : {}) }); setTicketsVersion(value => value + 1); setSeatVersion(value => value + 1); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to reserve this journey"); } finally { setLoading(false); } }
+  async function pay() { if (!selected || !booking || !phone) { setError("Enter the M-Pesa phone number used for payment"); return; } setLoading(true); setError(null); try { const result = await api.initiateMpesa(saccoId, selected.id, booking.id, phone, crypto.randomUUID() + crypto.randomUUID()); setPaymentMessage(result.status === "VERIFIED" ? "Demo checkout approved. Your booking is confirmed for this trip." : "Payment request sent. Your booking remains reserved while the callback confirms payment."); setError(null); setTicketsVersion(value => value + 1); setSeatVersion(value => value + 1); } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to start M-Pesa payment"); } finally { setLoading(false); } }
+  async function issuePass(item: BookingDetail) {
+    setPassBusyId(item.id); setTicketMessage(null);
+    try {
+      await api.issueBoardingPass(saccoId, item.tripId, item.id);
+      setTicketMessage("Boarding pass ready. Show the code to SACCO staff when boarding.");
+      setTicketsVersion(value => value + 1);
+    } catch (cause) {
+      setTicketMessage(cause instanceof ApiClientError ? cause.message : "Unable to issue the boarding pass");
+    } finally {
+      setPassBusyId(null);
+    }
+  }
+  async function copyPass(token: string) {
+    try { await navigator.clipboard.writeText(token); setTicketMessage("Boarding code copied."); }
+    catch { setTicketMessage("Copy failed. Select the code and copy it manually."); }
+  }
+  async function requestRefund(item: BookingDetail) {
+    setRefundBusyId(item.id); setTicketMessage(null);
+    try {
+      const result = await api.refundBooking(saccoId, item.tripId, item.id, "Passenger requested cancellation");
+      setTicketMessage(`${result.explanation} Refund ${result.refund.status.toLowerCase()} for ${money(result.refund.amountMinor, result.refund.currency)}.`);
+      setRefundConfirmId(null);
+      setTicketsVersion(value => value + 1);
+      setSeatVersion(value => value + 1);
+      setBooking(null);
+      setPaymentMessage(null);
+    } catch (cause) {
+      setTicketMessage(cause instanceof ApiClientError ? cause.message : "Unable to request the refund");
+    } finally {
+      setRefundBusyId(null);
+    }
+  }
   if (!user) return <main className="auth"><form className="login" onSubmit={login}><span className="logo">M</span><span className="kicker">MATATU OS · PASSENGER</span><h1>Your ride, with certainty.</h1><p>Search approved routes, see live capacity, and reserve your place.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button></form></main>;
   return <div className="passenger-shell">
     <div className="passenger-topbar">
@@ -134,10 +201,50 @@ function App() {
             <div className="availability"><strong>{capacity?.availableSeats ?? "—"}</strong><span>available seats<br /><small>of {capacity?.capacity ?? "—"}</small></span></div>
             <label>Pickup stage<select value={fromStage} onChange={e => setFromStage(e.target.value)}>{stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
             <label>Destination<select value={toStage} onChange={e => setToStage(e.target.value)}>{stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
+            <div className="seat-picker">
+              <div className="seat-head"><span className="kicker">SELECT YOUR SEAT</span><small>{seatMap ? `${seatMap.availableSeats} of ${seatMap.capacity} free` : "Loading seat map…"}</small></div>
+              {seatMap ? <>
+                <div className="seat-grid" role="group" aria-label="Available seats">
+                  {seatMap.seats.map(seat => <button key={seat.seatNumber} type="button" className={`seat ${seat.status === "OCCUPIED" ? "occupied" : ""} ${selectedSeat === seat.seatNumber ? "selected" : ""}`} disabled={seat.status === "OCCUPIED"} aria-pressed={selectedSeat === seat.seatNumber} aria-label={`Seat ${seat.seatNumber}${seat.status === "OCCUPIED" ? " occupied" : " available"}`} onClick={() => setSelectedSeat(current => current === seat.seatNumber ? null : seat.seatNumber)}><span aria-hidden="true">{seat.seatNumber}</span></button>)}
+                </div>
+                <small className="seat-note">{selectedSeat ? `Seat ${selectedSeat} selected · tap again to clear` : "Tap a seat, or leave this unselected for the next available seat."}{seatMap.unassignedSeats > 0 ? ` ${seatMap.unassignedSeats} seat${seatMap.unassignedSeats === 1 ? " was" : "s were"} sold without a specific assignment.` : ""}</small>
+              </> : <small className="seat-note">Choose a valid pickup and destination to load the seat map.</small>}
+            </div>
             <div className="fare"><span>Current fare</span><strong>{money(quote?.currentFare?.amountMinor, quote?.currentFare?.currency)}</strong><small>Today’s estimate: {money(quote?.dailyEstimate.minimumMinor, quote?.dailyEstimate.currency)} – {money(quote?.dailyEstimate.maximumMinor, quote?.dailyEstimate.currency)}</small></div>
-            {booking ? <div className="ticket"><span>HOLD CREATED</span><strong>{booking.reference}</strong><label>M-Pesa phone<input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" /></label><button onClick={() => void pay()} disabled={loading}>Pay with M-Pesa</button>{paymentMessage && <small className="success">{paymentMessage}</small>}<small>Payment confirmation will follow the verified provider callback.</small></div> : <button className="reserve" onClick={() => void reserve()} disabled={loading || !quote?.currentFare || !capacity?.availableSeats}>Reserve one seat</button>}
+            {booking ? <div className="ticket"><span>HOLD CREATED</span><strong>{booking.reference}</strong>{booking.seatNumbers?.length ? <small>Seat{booking.seatNumbers.length > 1 ? "s" : ""} {booking.seatNumbers.join(", ")}</small> : null}<label>M-Pesa phone<input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" /></label><button onClick={() => void pay()} disabled={loading}>Pay with M-Pesa</button>{paymentMessage && <small className="success">{paymentMessage}</small>}<small>Payment confirmation will follow the verified provider callback.</small></div> : <button className="reserve" onClick={() => void reserve()} disabled={loading || !quote?.currentFare || !capacity?.availableSeats}>{selectedSeat ? `Reserve seat ${selectedSeat}` : "Reserve one seat"}</button>}
           </> : <div className="empty">Choose a ride to see seats, fare and booking options.</div>}
         </aside>
+      </section>
+      <section className="passenger-tickets" aria-labelledby="tickets-title">
+        <div className="list-head">
+          <div><span className="kicker">MY TICKETS</span><h2 id="tickets-title">{bookings.length ? `${bookings.length} booking${bookings.length === 1 ? "" : "s"}` : "No bookings yet"}</h2></div>
+          <button type="button" className="refresh-tickets" onClick={() => setTicketsVersion(value => value + 1)} disabled={bookingsLoading}>{bookingsLoading ? "Refreshing…" : "Refresh"}</button>
+        </div>
+        {ticketMessage && <p className="ticket-message" role="status">{ticketMessage}</p>}
+        {bookingsError && <div className="error-box" role="alert">{bookingsError}</div>}
+        {bookings.length ? <div className="ticket-list">{bookings.map(item => {
+          const seatNumbers = item.seatAssignments.map(seat => seat.seatNumber);
+          const openRefund = item.refunds.find(refund => ["REQUESTED", "APPROVED"].includes(refund.status));
+          const pass = item.boardingPass;
+          const canRefund = item.status === "CONFIRMED" && !openRefund && item.seatAssignments.every(assignment => assignment.boardedAt === null);
+          return <article className="ticket-card" key={item.id}>
+            <div className="ticket-card-head">
+              <div><span className="kicker">{item.trip.route.name}</span><h3>{item.reference}</h3></div>
+              <span className={`ride-state ${item.status.toLowerCase()}`}>{item.status}</span>
+            </div>
+            <p>{new Date(item.trip.scheduledAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })} · {item.trip.vehicle.plateNumber}</p>
+            <p>{seatNumbers.length ? `Seat${seatNumbers.length === 1 ? "" : "s"} ${seatNumbers.join(", ")}` : `${item.seats} seat${item.seats === 1 ? "" : "s"}`} · {money(item.fareAmountMinor, item.currency)}</p>
+            {openRefund && <p className="ticket-note">Refund {openRefund.status.toLowerCase()} · {money(openRefund.amountMinor, openRefund.currency)}</p>}
+            {pass ? <div className="boarding-code">
+              <span>{pass.status === "USED" ? "BOARDING PASS USED" : pass.status === "REVOKED" ? "BOARDING PASS REVOKED" : "BOARDING PASS"}</span>
+              <code>{pass.token}</code>
+              {pass.status === "ACTIVE" && <div className="ticket-actions"><button type="button" onClick={() => void copyPass(pass.token)}>Copy code</button></div>}
+            </div> : item.status === "CONFIRMED" ? <div className="ticket-actions"><button type="button" onClick={() => void issuePass(item)} disabled={passBusyId === item.id}>{passBusyId === item.id ? "Issuing…" : "Get boarding pass"}</button></div> : null}
+            {canRefund && (refundConfirmId === item.id
+              ? <div className="refund-confirm"><small>This cancels the booking and starts a refund request.</small><div className="ticket-actions"><button type="button" onClick={() => void requestRefund(item)} disabled={refundBusyId === item.id}>{refundBusyId === item.id ? "Requesting…" : "Confirm refund"}</button><button type="button" className="plain" onClick={() => setRefundConfirmId(null)} disabled={refundBusyId === item.id}>Keep booking</button></div></div>
+              : <div className="ticket-actions"><button type="button" className="plain" onClick={() => setRefundConfirmId(item.id)}>Request refund</button></div>)}
+          </article>;
+        })}</div> : <div className="empty">Bookings for this network appear here after you reserve a seat.</div>}
       </section>
       {saccoId.trim() && <section className="passenger-map-panel">
         <Suspense fallback={<p role="status">Loading Leaflet map…</p>}>
