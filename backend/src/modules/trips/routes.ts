@@ -31,6 +31,12 @@ const transitions: Record<string, string[]> = {
 
 export const tripsRouter: Router = Router({ mergeParams: true });
 
+async function assertDriverAssignment(req: AuthenticatedRequest, trip: { driverId: string }) {
+  if (req.auth?.role !== "DRIVER") return;
+  const driver = await prisma.driver.findUnique({ where: { userId: req.auth.userId }, select: { id: true } });
+  if (!driver || driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
+}
+
 tripsRouter.get("/", authenticate, requireSaccoMembership, async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
@@ -79,10 +85,7 @@ tripsRouter.patch("/:tripId/status", authenticate, requireSaccoMembership, requi
     if (!saccoId || !tripId) throw new HttpError(400, "SACCO and trip IDs are required", "TRIP_ID_REQUIRED");
     const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId } });
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
-    if (req.auth?.role === "DRIVER") {
-      const driver = await prisma.driver.findUnique({ where: { userId: req.auth.userId }, select: { id: true } });
-      if (!driver || driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
-    }
+    await assertDriverAssignment(req, trip);
     const { status } = statusSchema.parse(req.body);
     if (!transitions[trip.status]?.includes(status)) throw new HttpError(409, `Trip cannot transition from ${trip.status} to ${status}`, "TRIP_TRANSITION_INVALID");
     const updated = await prisma.trip.update({ where: { id: trip.id }, data: { status, startedAt: status === "IN_TRANSIT" ? new Date() : trip.startedAt, completedAt: status === "COMPLETED" ? new Date() : trip.completedAt } });
@@ -134,7 +137,7 @@ tripsRouter.get("/:tripId/progress", authenticate, requireSaccoMembership, async
   }
 });
 
-tripsRouter.post("/:tripId/boarding/verify", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER", "CONDUCTOR"), validate(boardingVerifySchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+tripsRouter.post("/:tripId/boarding/verify", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER", "CONDUCTOR", "DRIVER"), validate(boardingVerifySchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const tripId = routeParam(req, "tripId");
@@ -147,10 +150,11 @@ tripsRouter.post("/:tripId/boarding/verify", authenticate, requireSaccoMembershi
 
     const trip = await prisma.trip.findFirst({
       where: { id: tripId, saccoId },
-      select: { id: true, status: true, route: { select: { stages: { select: { id: true, name: true, sequence: true }, orderBy: { sequence: "asc" } } } } }
+      select: { id: true, driverId: true, status: true, route: { select: { stages: { select: { id: true, name: true, sequence: true }, orderBy: { sequence: "asc" } } } } }
     });
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
-    if (trip.status !== "BOARDING") throw new HttpError(409, "Boarding can be verified only while the trip is boarding", "TRIP_NOT_BOARDING");
+    await assertDriverAssignment(req, trip);
+    if (trip.status !== "BOARDING" && trip.status !== "IN_TRANSIT") throw new HttpError(409, "Boarding can be verified only while the trip is boarding or in transit", "TRIP_NOT_BOARDING");
 
     const pass = await prisma.boardingPass.findUnique({
       where: { bookingId: token.bookingId },
@@ -278,6 +282,7 @@ tripsRouter.get("/:tripId/manifest", authenticate, requireSaccoMembership, requi
     });
 
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
+    await assertDriverAssignment(req, trip);
 
     const stagesById = new Map(trip.route.stages.map((s) => [s.id, s.name]));
 

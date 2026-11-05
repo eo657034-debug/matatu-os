@@ -18,6 +18,8 @@ const prefix = `itest-bp-${randomUUID().slice(0, 8)}`;
 let dbAvailable = false;
 let saccoId: string | undefined;
 let adminToken = "";
+let driverToken = "";
+let otherDriverToken = "";
 let passengerPhone = "";
 const userIds: string[] = [];
 const world: Record<string, string> = {};
@@ -42,7 +44,12 @@ before(async () => {
   userIds.push(admin.id, passenger.id, driverUser.id);
   passengerPhone = passenger.phone;
   await prisma.membership.create({ data: { userId: admin.id, saccoId: sacco.id, status: "ACTIVE" } });
+  await prisma.membership.create({ data: { userId: driverUser.id, saccoId: sacco.id, status: "ACTIVE" } });
   const driver = await prisma.driver.create({ data: { userId: driverUser.id, licenseNo: `${prefix}-LIC` } });
+  const secondDriverUser = await prisma.user.create({ data: { phone: `+2547888${randomUUID().replace(/\D/g, "").slice(0, 5).padEnd(5, "0")}`, displayName: "Boarding ITest Second Driver", role: "DRIVER", passwordHash } });
+  const secondDriver = await prisma.driver.create({ data: { userId: secondDriverUser.id, licenseNo: `${prefix}-LIC2` } });
+  userIds.push(secondDriverUser.id);
+  await prisma.membership.create({ data: { userId: secondDriverUser.id, saccoId: sacco.id, status: "ACTIVE" } });
   const vehicle = await prisma.vehicle.create({ data: { saccoId: sacco.id, fleetNumber: `${prefix}-V`, plateNumber: "KBP 001A", capacity: 10, vehicleClass: "FOURTEEN_SEATER", active: true } });
   const route = await prisma.route.create({ data: { saccoId: sacco.id, name: "Boarding ITest Route", origin: "Alpha", destination: "Beta", active: true } });
   const stageA = await prisma.stage.create({ data: { routeId: route.id, name: "Alpha Stage", sequence: 1 } });
@@ -56,13 +63,20 @@ before(async () => {
   const trip1 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: driver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 30 * 60_000) } });
   const trip2 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: driver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 90 * 60_000) } });
   const trip3 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: driver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 180 * 60_000) } });
+  const trip4 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: secondDriver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 240 * 60_000) } });
 
   const loginResponse = await app.post("/api/v1/auth/login").send({ phone: admin.phone, password });
   assert.equal(loginResponse.status, 200, JSON.stringify(loginResponse.body));
   adminToken = loginResponse.body.data.accessToken;
+  const driverLogin = await app.post("/api/v1/auth/login").send({ phone: secondDriverUser.phone, password });
+  assert.equal(driverLogin.status, 200, JSON.stringify(driverLogin.body));
+  driverToken = driverLogin.body.data.accessToken;
+  const otherDriverLogin = await app.post("/api/v1/auth/login").send({ phone: driverUser.phone, password });
+  assert.equal(otherDriverLogin.status, 200, JSON.stringify(otherDriverLogin.body));
+  otherDriverToken = otherDriverLogin.body.data.accessToken;
   Object.assign(world, {
     routeId: route.id, stageAId: stageA.id, stageBId: stageB.id,
-    trip1Id: trip1.id, trip2Id: trip2.id, trip3Id: trip3.id
+    trip1Id: trip1.id, trip2Id: trip2.id, trip3Id: trip3.id, trip4Id: trip4.id
   });
 });
 
@@ -224,4 +238,59 @@ test("a confirmed booking transfers to another trip when the fare matches, keepi
   const sameTrip = await authed(app.post(`/api/v1/saccos/${saccoId}/trips/${world.trip3Id}/bookings/${bookingId}/transfer`).send({ targetTripId: world.trip3Id }));
   assert.equal(sameTrip.status, 409);
   assert.equal(sameTrip.body.error.code, "TRANSFER_SAME_TRIP");
+});
+
+function asDriver(token: string, request: supertest.Test) {
+  return request.set("Authorization", `Bearer ${token}`);
+}
+
+test("a driver only sees the manifest of the trip they are assigned to", async () => {
+  if (!dbAvailable) return;
+  const own = await asDriver(driverToken, app.get(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/manifest`));
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.equal(own.body.data.tripId, world.trip4Id);
+
+  const other = await asDriver(driverToken, app.get(`/api/v1/saccos/${saccoId}/trips/${world.trip1Id}/manifest`));
+  assert.equal(other.status, 403);
+  assert.equal(other.body.error.code, "TRIP_DRIVER_MISMATCH");
+});
+
+test("a driver verifies boarding on their own trip, including stage pickups in transit", async () => {
+  if (!dbAvailable) return;
+  const firstBooking = await walkIn(world.trip4Id!, [6]);
+  assert.equal(firstBooking.status, 201, JSON.stringify(firstBooking.body));
+  const secondBooking = await walkIn(world.trip4Id!, [8]);
+  assert.equal(secondBooking.status, 201, JSON.stringify(secondBooking.body));
+
+  const firstPass = await authed(app.post(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/bookings/${firstBooking.body.data.id}/pass`));
+  assert.equal(firstPass.status, 200, JSON.stringify(firstPass.body));
+  const secondPass = await authed(app.post(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/bookings/${secondBooking.body.data.id}/pass`));
+  assert.equal(secondPass.status, 200, JSON.stringify(secondPass.body));
+
+  const verifyUrl = `/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/boarding/verify`;
+  const beforeBoarding = await asDriver(driverToken, app.post(verifyUrl).send({ token: firstPass.body.data.token }));
+  assert.equal(beforeBoarding.status, 409);
+  assert.equal(beforeBoarding.body.error.code, "TRIP_NOT_BOARDING");
+
+  const startBoarding = await asDriver(driverToken, app.patch(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/status`).send({ status: "BOARDING" }));
+  assert.equal(startBoarding.status, 200, JSON.stringify(startBoarding.body));
+  const boardedAtGate = await asDriver(driverToken, app.post(verifyUrl).send({ token: firstPass.body.data.token }));
+  assert.equal(boardedAtGate.status, 200, JSON.stringify(boardedAtGate.body));
+  assert.equal(boardedAtGate.body.data.alreadyBoarded, false);
+
+  const startTransit = await asDriver(driverToken, app.patch(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/status`).send({ status: "IN_TRANSIT" }));
+  assert.equal(startTransit.status, 200, JSON.stringify(startTransit.body));
+  const boardedAtStage = await asDriver(driverToken, app.post(verifyUrl).send({ token: secondPass.body.data.token, seatNumbers: [8] }));
+  assert.equal(boardedAtStage.status, 200, JSON.stringify(boardedAtStage.body));
+  assert.equal(boardedAtStage.body.data.alreadyBoarded, false);
+  assert.deepEqual(boardedAtStage.body.data.seatNumbers, [8]);
+
+  const wrongDriver = await asDriver(otherDriverToken, app.post(verifyUrl).send({ token: secondPass.body.data.token }));
+  assert.equal(wrongDriver.status, 403);
+  assert.equal(wrongDriver.body.error.code, "TRIP_DRIVER_MISMATCH");
+
+  const manifest = await asDriver(driverToken, app.get(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/manifest`));
+  assert.equal(manifest.status, 200);
+  assert.equal(manifest.body.data.summary.totalBoardedSeats, 2);
+  assert.equal(manifest.body.data.passengers.every((item: { boardingStatus: string }) => item.boardingStatus === "BOARDED"), true);
 });

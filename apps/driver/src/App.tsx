@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { TripStatus, TripSummary, UserSummary } from "@matatu/shared-types";
+import type { BoardingVerification, TripManifest, TripStatus, TripSummary, UserSummary } from "@matatu/shared-types";
 import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type QueuedBreadcrumb } from "./offlineQueue.js";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
@@ -18,6 +18,15 @@ function App() {
   const [queuedCount, setQueuedCount] = useState(0);
   const [queueBusy, setQueueBusy] = useState(false);
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const [manifest, setManifest] = useState<TripManifest | null>(null);
+  const [manifestVersion, setManifestVersion] = useState(0);
+  const [manifestLoading, setManifestLoading] = useState(false);
+  const [manifestError, setManifestError] = useState<string | null>(null);
+  const [boardingCode, setBoardingCode] = useState("");
+  const [boardingSeats, setBoardingSeats] = useState("");
+  const [boardingBusy, setBoardingBusy] = useState(false);
+  const [boardingError, setBoardingError] = useState<string | null>(null);
+  const [boardingResult, setBoardingResult] = useState<BoardingVerification | null>(null);
   const flushing = useRef(false);
   const activeContext = useRef<{ tripId: string; saccoId: string } | null>(null);
   useEffect(() => {
@@ -28,6 +37,17 @@ function App() {
     activeContext.current = active?.status === "IN_TRANSIT" && saccoId ? { tripId: active.id, saccoId } : null;
   }, [active, saccoId]);
   useEffect(() => {
+    if (!user || !active || !saccoId) { setManifest(null); return; }
+    let cancelled = false;
+    setManifestLoading(true); setManifestError(null);
+    api.tripManifest(saccoId, active.id)
+      .then(result => { if (!cancelled) setManifest(result); })
+      .catch(cause => { if (!cancelled) setManifestError(cause instanceof ApiClientError ? cause.message : "Unable to load the passenger manifest"); })
+      .finally(() => { if (!cancelled) setManifestLoading(false); });
+    return () => { cancelled = true; };
+  }, [user, active?.id, saccoId, manifestVersion]);
+  useEffect(() => { setBoardingResult(null); setBoardingError(null); setBoardingCode(""); setBoardingSeats(""); }, [active?.id]);
+  useEffect(() => {
     const flushCurrent = () => { const context = activeContext.current; if (context) void flushTripQueue(context.tripId, context.saccoId); };
     window.addEventListener("online", flushCurrent);
     const interval = window.setInterval(flushCurrent, 30_000);
@@ -36,7 +56,7 @@ function App() {
   useEffect(() => { const token = sessionStorage.getItem("matatu_driver_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (profile.role !== "DRIVER") { signOut(); setError("Use a driver account to access this app."); return; } setUser(profile); const id = import.meta.env.VITE_SACCO_ID ?? profile.memberships.find(m => m.status === "ACTIVE")?.saccoId; if (id) { setSaccoId(id); void loadTrips(id); } }).catch(signOut); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
   async function loadTrips(id: string) { setLoading(true); setError(null); try { const result = await api.trips(id); setTrips(result); const selected = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.id === active?.id) ?? result[0] ?? null; setActive(selected); for (const trip of result) { if (trip.status === "IN_TRANSIT") void flushTripQueue(trip.id, id); else void purgeTripQueue(trip.id); } if (selected?.status === "IN_TRANSIT") { startGps(selected, id); setQueuedCount(await countQueued(selected.id)); } else if (watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setQueuedCount(0); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to load assigned trips"); } finally { setLoading(false); } }
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (result.user.role !== "DRIVER") throw new Error("Use a driver account to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_driver_token", result.accessToken); const profile = await api.me(); setUser(profile); const id = import.meta.env.VITE_SACCO_ID ?? profile.memberships.find(m => m.status === "ACTIVE")?.saccoId; if (!id) throw new Error("No active SACCO membership is assigned to this driver"); setSaccoId(id); await loadTrips(id); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); }
+  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); }
   async function changeStatus(next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") {
     if (!active) return;
     setLoading(true); setError(null);
@@ -52,6 +72,7 @@ function App() {
       const updated = await api.updateTripStatus(saccoId, active.id, next);
       setActive(updated);
       setTrips(items => items.map(item => item.id === updated.id ? updated : item));
+      setManifestVersion(value => value + 1);
       if (next === "IN_TRANSIT") { startGps(updated, saccoId); setQueuedCount(await countQueued(updated.id)); }
       if (next === "COMPLETED" && watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setPosition(null); }
     } catch (cause) {
@@ -60,8 +81,23 @@ function App() {
       setLoading(false);
     }
   }
-  async function flushTripQueue(tripId: string, workspaceId: string) {
-    if (flushing.current) return { sent: 0, remaining: await countQueued(tripId) };
+  async function verifyBoarding(event: React.FormEvent) {
+    event.preventDefault();
+    if (!active || !saccoId) return;
+    setBoardingBusy(true); setBoardingError(null); setBoardingResult(null);
+    try {
+      const seatNumbers = boardingSeats.split(",").map(value => Number(value.trim())).filter(value => Number.isInteger(value) && value > 0);
+      const result = await api.verifyBoardingPass(saccoId, active.id, { token: boardingCode.trim(), ...(seatNumbers.length ? { seatNumbers } : {}) });
+      setBoardingResult(result);
+      setBoardingCode(""); setBoardingSeats("");
+      setManifestVersion(value => value + 1);
+    } catch (cause) {
+      setBoardingError(cause instanceof ApiClientError ? cause.message : "Unable to verify the boarding pass");
+    } finally {
+      setBoardingBusy(false);
+    }
+  }
+  async function flushTripQueue(tripId: string, workspaceId: string) {    if (flushing.current) return { sent: 0, remaining: await countQueued(tripId) };
     flushing.current = true; setQueueBusy(true);
     try {
       const result = await flushQueue(tripId, async items => { await api.reportLocationBatch(workspaceId, tripId, items); });
@@ -135,6 +171,23 @@ function App() {
           <section className="driver-panel assigned-panel">
             <div className="section-head"><div><span className="kicker">YOUR DUTY</span><h2>Assigned trip</h2></div><button className="refresh" aria-label="Refresh assigned trips" onClick={() => void loadTrips(saccoId)} disabled={loading}>↻</button></div>
             {active ? <article className="trip-card"><div className="trip-top"><span className={`state ${active.status.toLowerCase()}`}>{active.status.replace("_", " ")}</span><span className="trip-id">#{active.id.slice(0, 8)}</span></div><h2>Trip assignment</h2><p className="muted">Vehicle <strong>{active.vehicleId.slice(0, 8)}</strong> · Scheduled {new Date(active.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</p>{action && <button className="primary" onClick={() => void changeStatus(action.next)} disabled={loading}>{loading ? "Updating…" : action.label}<span>→</span></button>}{active.status === "COMPLETED" && <div className="completed">✓ Trip completed. Drive safely.</div>}</article> : <div className="empty">{loading ? "Loading assigned trips…" : "No trips are assigned to you yet."}</div>}
+          </section>
+          <section className="driver-panel manifest-panel">
+            <div className="section-head"><div><span className="kicker">PASSENGER MANIFEST</span><h2>Who is on board</h2></div><button className="refresh" aria-label="Refresh passenger manifest" onClick={() => setManifestVersion(value => value + 1)} disabled={manifestLoading || !active}>↻</button></div>
+            {manifestError && <div className="error-box" role="alert">{manifestError}</div>}
+            {manifest ? <>
+              <p className="manifest-summary">{manifest.passengers.length} booking{manifest.passengers.length === 1 ? "" : "s"} · {manifest.summary.totalBoardedSeats}/{manifest.summary.totalSeatsBooked} seats boarded · {manifest.vehicle.plateNumber}</p>
+              {manifest.passengers.length ? <ul className="manifest-list">{manifest.passengers.map(passenger => <li key={passenger.bookingReference} className={passenger.boardingStatus === "BOARDED" ? "boarded" : ""}><div><strong>{passenger.passengerName}</strong><small>{passenger.seatNumbers.length ? `Seat${passenger.seatNumbers.length > 1 ? "s" : ""} ${passenger.seatNumbers.join(", ")}` : `${passenger.seats} seat${passenger.seats === 1 ? "" : "s"}`} · {passenger.fromStage} → {passenger.toStage}</small></div><span className={`manifest-state ${passenger.boardingStatus.toLowerCase()}`}>{passenger.boardingStatus.replace("_", " ")}</span></li>)}</ul> : <div className="empty">{manifestLoading ? "Loading passengers…" : "No confirmed passengers yet."}</div>}
+              <form className="manifest-verify" onSubmit={event => void verifyBoarding(event)}>
+                <span className="kicker">VERIFY BOARDING PASS</span>
+                <p className="manifest-hint">Paste the code from the passenger ticket. Verification works while the trip is boarding or in transit.</p>
+                <label>Boarding code<input value={boardingCode} onChange={event => setBoardingCode(event.target.value)} placeholder="matatu1.…" autoComplete="off" required /></label>
+                <label>Seat numbers (optional)<input value={boardingSeats} onChange={event => setBoardingSeats(event.target.value)} placeholder="e.g. 3, 4" autoComplete="off" /></label>
+                <button className="primary" type="submit" disabled={boardingBusy || !boardingCode.trim()}>{boardingBusy ? "Verifying…" : "Confirm boarding"}<span>→</span></button>
+                {boardingError && <div className="error-box" role="alert">{boardingError}</div>}
+                {boardingResult && <p className="manifest-result" role="status"><strong>{boardingResult.alreadyBoarded ? "Already boarded" : "Boarding confirmed"}</strong> · {boardingResult.passengerName} · seats {boardingResult.seatNumbers.join(", ")} · {boardingResult.bookingReference}</p>}
+              </form>
+            </> : !manifestError && <div className="empty">{manifestLoading ? "Loading passenger manifest…" : "Select an assigned trip to see its passenger manifest."}</div>}
           </section>
           <section className="driver-panel driver-map-panel">
             <Suspense fallback={<p role="status">Loading Leaflet map…</p>}>
