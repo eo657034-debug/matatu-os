@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Linking,
+  Modal,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -14,7 +16,14 @@ import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 import * as SecureStore from "expo-secure-store";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
-import type { TripSummary, UserSummary } from "@matatu/shared-types";
+import type {
+  BoardingVerification,
+  IncidentReportSummary,
+  RatingsResponse,
+  TripManifest,
+  TripSummary,
+  UserSummary
+} from "@matatu/shared-types";
 
 const LOCATION_TASK_NAME = "matatu-background-location";
 const SESSION_TOKEN_KEY = "matatu-driver-session-token";
@@ -75,9 +84,31 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [saccoId, setSaccoId] = useState("");
   const [trips, setTrips] = useState<TripSummary[]>([]);
+  const [activeTrip, setActiveTrip] = useState<TripSummary | null>(null);
   const [isTracking, setIsTracking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Tabs: 'trips' | 'manifest' | 'ratings' | 'incident'
+  const [activeTab, setActiveTab] = useState<"trips" | "manifest" | "ratings" | "incident">("trips");
+
+  // Manifest & Boarding
+  const [manifest, setManifest] = useState<TripManifest | null>(null);
+  const [loadingManifest, setLoadingManifest] = useState(false);
+  const [boardingCode, setBoardingCode] = useState("");
+  const [boardingBusy, setBoardingBusy] = useState(false);
+  const [boardingNotice, setBoardingNotice] = useState<string | null>(null);
+
+  // Driver Ratings
+  const [ratings, setRatings] = useState<RatingsResponse | null>(null);
+  const [loadingRatings, setLoadingRatings] = useState(false);
+
+  // Incident Reporting
+  const [incidentCategory, setIncidentCategory] = useState("BREAKDOWN");
+  const [incidentSeverity, setIncidentSeverity] = useState("MEDIUM");
+  const [incidentDesc, setIncidentDesc] = useState("");
+  const [incidentBusy, setIncidentBusy] = useState(false);
+  const [incidentNotice, setIncidentNotice] = useState<string | null>(null);
 
   // Restore a previous session and re-sync the OS task state on cold start.
   useEffect(() => {
@@ -103,7 +134,10 @@ export default function App() {
             setUser(profile);
             const id = profile.memberships.find(m => m.status === "ACTIVE")?.saccoId ?? "";
             setSaccoId(id);
-            if (id) return loadTrips(id);
+            if (id) {
+              void loadTrips(id);
+              void loadRatings(id);
+            }
           })
           .catch(() => {
             // Expired or invalid stored token — clear it so the login screen shows.
@@ -122,8 +156,37 @@ export default function App() {
     try {
       const result = await api.trips(id);
       setTrips(result);
+      const current = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.status === "BOARDING") ?? result[0] ?? null;
+      setActiveTrip(current);
+      if (current) {
+        void loadManifest(id, current.id);
+      }
     } catch (cause) {
       setStatusMsg(errorMessage(cause, "Unable to load assigned trips"));
+    }
+  }
+
+  async function loadManifest(sid: string, tid: string) {
+    setLoadingManifest(true);
+    try {
+      const data = await api.tripManifest(sid, tid);
+      setManifest(data);
+    } catch {
+      setManifest(null);
+    } finally {
+      setLoadingManifest(false);
+    }
+  }
+
+  async function loadRatings(sid: string) {
+    setLoadingRatings(true);
+    try {
+      const data = await api.myDriverRatings(sid);
+      setRatings(data);
+    } catch {
+      setRatings(null);
+    } finally {
+      setLoadingRatings(false);
     }
   }
 
@@ -141,6 +204,7 @@ export default function App() {
       setUser(profile);
       setSaccoId(id);
       await loadTrips(id);
+      await loadRatings(id);
     } catch (cause) {
       setStatusMsg(errorMessage(cause, "Unable to sign in"));
     } finally {
@@ -196,12 +260,65 @@ export default function App() {
     try {
       const updated = await api.updateTripStatus(saccoId, trip.id, next);
       setTrips(list => list.map(item => item.id === updated.id ? updated : item));
+      setActiveTrip(updated);
       if (next === "IN_TRANSIT") await startTracking(updated.id);
       if (next === "COMPLETED") await stopTracking();
+      await loadManifest(saccoId, updated.id);
     } catch (cause) {
       setStatusMsg(errorMessage(cause, "Trip update failed"));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function verifyBoardingCode() {
+    if (!activeTrip || !saccoId || !boardingCode.trim()) return;
+    setBoardingBusy(true);
+    setBoardingNotice(null);
+    try {
+      const result: BoardingVerification = await api.verifyBoardingPass(saccoId, activeTrip.id, {
+        token: boardingCode.trim()
+      });
+      setBoardingNotice(`✓ Verified: ${result.passengerName} (Seats: ${result.seatNumbers.join(", ")})`);
+      setBoardingCode("");
+      await loadManifest(saccoId, activeTrip.id);
+    } catch (cause) {
+      setBoardingNotice(`✕ ${errorMessage(cause, "Boarding verification failed")}`);
+    } finally {
+      setBoardingBusy(false);
+    }
+  }
+
+  async function submitIncident() {
+    if (!saccoId || !incidentDesc.trim()) {
+      setIncidentNotice("Please enter an incident description.");
+      return;
+    }
+    setIncidentBusy(true);
+    setIncidentNotice(null);
+    try {
+      let coords: { latitude?: number; longitude?: number } = {};
+      try {
+        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+      } catch {
+        // Location optional for report
+      }
+
+      await api.reportIncident(saccoId, {
+        ...(activeTrip?.id ? { tripId: activeTrip.id } : {}),
+        ...(activeTrip?.vehicleId ? { vehicleId: activeTrip.vehicleId } : {}),
+        category: incidentCategory,
+        severity: incidentSeverity,
+        description: incidentDesc.trim(),
+        ...coords
+      });
+      setIncidentNotice("✓ Incident report submitted to SACCO management.");
+      setIncidentDesc("");
+    } catch (cause) {
+      setIncidentNotice(`✕ ${errorMessage(cause, "Failed to submit incident report")}`);
+    } finally {
+      setIncidentBusy(false);
     }
   }
 
@@ -211,6 +328,9 @@ export default function App() {
     api.setToken(undefined);
     setUser(null);
     setTrips([]);
+    setActiveTrip(null);
+    setManifest(null);
+    setRatings(null);
     setStatusMsg(null);
   }
 
@@ -226,11 +346,11 @@ export default function App() {
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.loginCard}>
-          <Text style={styles.kicker}>MATATU OS · DRIVER</Text>
+          <Text style={styles.kicker}>MATATU OS · DRIVER MOBILE</Text>
           <Text style={styles.title}>Move people safely.</Text>
-          <Text style={styles.muted}>Sign in to receive your duty assignments and broadcast trip position.</Text>
+          <Text style={styles.muted}>Sign in to receive your duty assignments, manifest details, and report GPS position.</Text>
 
-          <Text style={styles.label}>Phone</Text>
+          <Text style={styles.label}>Phone Number</Text>
           <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="+254 7xx xxx xxx" placeholderTextColor="#71717a" />
 
           <Text style={styles.label}>Password</Text>
@@ -239,7 +359,7 @@ export default function App() {
           {statusMsg ? <Text style={styles.error}>{statusMsg}</Text> : null}
 
           <TouchableOpacity style={styles.primaryButton} onPress={() => void login()} disabled={loading}>
-            {loading ? <ActivityIndicator color="#09090b" /> : <Text style={styles.primaryButtonText}>Sign in</Text>}
+            {loading ? <ActivityIndicator color="#09090b" /> : <Text style={styles.primaryButtonText}>Sign In</Text>}
           </TouchableOpacity>
         </View>
       </SafeAreaView>
@@ -248,66 +368,288 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.kicker}>MATATU OS · DRIVER</Text>
-            <Text style={styles.headerTitle}>{user.displayName}</Text>
-          </View>
-          <TouchableOpacity style={styles.ghostButton} onPress={() => void signOut()}>
-            <Text style={styles.ghostButtonText}>Sign out</Text>
-          </TouchableOpacity>
+      {/* Top Header */}
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.kicker}>MATATU OS · DRIVER</Text>
+          <Text style={styles.headerTitle}>{user.displayName}</Text>
         </View>
+        <TouchableOpacity style={styles.ghostButton} onPress={() => void signOut()}>
+          <Text style={styles.ghostButtonText}>Sign out</Text>
+        </TouchableOpacity>
+      </View>
 
-        <View style={isTracking ? styles.statusActive : styles.statusIdle}>
-          <Text style={styles.statusText}>
-            {isTracking ? "● Background GPS active" : "○ GPS standby"}
+      {/* GPS Status Pill */}
+      <View style={isTracking ? styles.statusActive : styles.statusIdle}>
+        <Text style={styles.statusText}>
+          {isTracking ? "● Background GPS Active (Dispatcher Live)" : "○ GPS Standby"}
+        </Text>
+      </View>
+
+      {/* Navigation Tabs */}
+      <View style={styles.tabBar}>
+        <TouchableOpacity
+          style={[styles.tabButton, activeTab === "trips" && styles.tabButtonActive]}
+          onPress={() => setActiveTab("trips")}
+        >
+          <Text style={[styles.tabText, activeTab === "trips" && styles.tabTextActive]}>Trips ({trips.length})</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabButton, activeTab === "manifest" && styles.tabButtonActive]}
+          onPress={() => setActiveTab("manifest")}
+        >
+          <Text style={[styles.tabText, activeTab === "manifest" && styles.tabTextActive]}>
+            Manifest ({manifest?.summary.totalBoardedSeats ?? 0}/{manifest?.summary.totalSeatsBooked ?? 0})
           </Text>
-        </View>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabButton, activeTab === "ratings" && styles.tabButtonActive]}
+          onPress={() => setActiveTab("ratings")}
+        >
+          <Text style={[styles.tabText, activeTab === "ratings" && styles.tabTextActive]}>
+            Ratings {ratings?.overall.average ? `★ ${ratings.overall.average.toFixed(1)}` : "★"}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabButton, activeTab === "incident" && styles.tabButtonActive]}
+          onPress={() => setActiveTab("incident")}
+        >
+          <Text style={[styles.tabText, activeTab === "incident" && styles.tabTextActive]}>Alerts</Text>
+        </TouchableOpacity>
+      </View>
 
-        {statusMsg ? <Text style={styles.error}>{statusMsg}</Text> : null}
+      {statusMsg ? <Text style={styles.error}>{statusMsg}</Text> : null}
 
-        <Text style={styles.sectionTitle}>Assigned trips · {trips.length}</Text>
+      <ScrollView contentContainerStyle={styles.scroll}>
+        {/* TAB 1: TRIPS & DUTY */}
+        {activeTab === "trips" && (
+          <View style={styles.tabContent}>
+            <Text style={styles.sectionTitle}>Assigned Trips</Text>
+            {trips.length === 0 ? <Text style={styles.muted}>No trips are assigned to you today.</Text> : null}
 
-        {trips.length === 0 ? <Text style={styles.muted}>No trips are assigned to you yet.</Text> : null}
+            {trips.map(trip => {
+              const isSelected = activeTrip?.id === trip.id;
+              return (
+                <TouchableOpacity
+                  key={trip.id}
+                  style={[styles.tripCard, isSelected && styles.tripCardSelected]}
+                  onPress={() => {
+                    setActiveTrip(trip);
+                    void loadManifest(saccoId, trip.id);
+                  }}
+                >
+                  <View style={styles.tripHeader}>
+                    <Text style={styles.tripId}>Trip #{trip.id.slice(0, 8)}</Text>
+                    <View style={styles.badge}>
+                      <Text style={styles.badgeText}>{trip.status.replace("_", " ")}</Text>
+                    </View>
+                  </View>
 
-        {trips.map(trip => (
-          <View key={trip.id} style={styles.tripCard}>
-            <View style={styles.tripHeader}>
-              <Text style={styles.tripId}>#{trip.id.slice(0, 8)}</Text>
-              <Text style={styles.tripStatus}>{trip.status.replace("_", " ")}</Text>
-            </View>
-            <Text style={styles.muted}>
-              Scheduled {new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}
+                  <Text style={styles.muted}>
+                    Scheduled: {new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}
+                  </Text>
+
+                  <View style={styles.actionRow}>
+                    {trip.status === "SCHEDULED" && (
+                      <TouchableOpacity
+                        style={[styles.actionButton, styles.actionGo]}
+                        onPress={() => void changeStatus(trip, "BOARDING")}
+                        disabled={loading}
+                      >
+                        <Text style={styles.actionButtonText}>Start Boarding</Text>
+                      </TouchableOpacity>
+                    )}
+                    {trip.status === "BOARDING" && (
+                      <TouchableOpacity
+                        style={[styles.actionButton, styles.actionGo]}
+                        onPress={() => void changeStatus(trip, "IN_TRANSIT")}
+                        disabled={loading}
+                      >
+                        <Text style={styles.actionButtonText}>Depart (Start GPS)</Text>
+                      </TouchableOpacity>
+                    )}
+                    {trip.status === "IN_TRANSIT" && (
+                      <TouchableOpacity
+                        style={[styles.actionButton, styles.actionStop]}
+                        onPress={() => void changeStatus(trip, "COMPLETED")}
+                        disabled={loading}
+                      >
+                        <Text style={styles.actionButtonText}>Complete Trip</Text>
+                      </TouchableOpacity>
+                    )}
+                    {trip.status === "COMPLETED" && (
+                      <Text style={styles.muted}>✓ Trip Completed</Text>
+                    )}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
+        {/* TAB 2: MANIFEST & BOARDING VERIFICATION */}
+        {activeTab === "manifest" && (
+          <View style={styles.tabContent}>
+            <Text style={styles.sectionTitle}>
+              Manifest · {activeTrip ? `Trip #${activeTrip.id.slice(0, 8)}` : "Select a trip"}
             </Text>
 
-            <View style={styles.actionRow}>
-              {trip.status === "SCHEDULED" ? (
-                <TouchableOpacity style={styles.actionButton} onPress={() => void changeStatus(trip, "BOARDING")} disabled={loading}>
-                  <Text style={styles.actionButtonText}>Start boarding</Text>
-                </TouchableOpacity>
-              ) : null}
-              {trip.status === "BOARDING" ? (
-                <TouchableOpacity style={[styles.actionButton, styles.actionGo]} onPress={() => void changeStatus(trip, "IN_TRANSIT")} disabled={loading}>
-                  <Text style={styles.actionButtonText}>Depart</Text>
-                </TouchableOpacity>
-              ) : null}
-              {trip.status === "IN_TRANSIT" ? (
-                <TouchableOpacity style={[styles.actionButton, styles.actionStop]} onPress={() => void changeStatus(trip, "COMPLETED")} disabled={loading}>
-                  <Text style={styles.actionButtonText}>Complete trip</Text>
-                </TouchableOpacity>
-              ) : null}
-              {trip.status === "COMPLETED" ? <Text style={styles.muted}>Journey completed.</Text> : null}
+            {/* Boarding Code Input */}
+            <View style={styles.verifyCard}>
+              <Text style={styles.subTitle}>Verify Boarding Pass</Text>
+              <Text style={styles.muted}>Enter passenger HMAC code from SMS or ticket wallet:</Text>
+              <TextInput
+                style={styles.input}
+                value={boardingCode}
+                onChangeText={setBoardingCode}
+                placeholder="MAT-XXXX-XXXX or HMAC token"
+                placeholderTextColor="#71717a"
+                autoCapitalize="characters"
+              />
+              {boardingNotice ? <Text style={styles.noticeText}>{boardingNotice}</Text> : null}
+              <TouchableOpacity
+                style={[styles.actionButton, styles.actionGo, { marginTop: 8 }]}
+                onPress={() => void verifyBoardingCode()}
+                disabled={boardingBusy || !boardingCode.trim()}
+              >
+                {boardingBusy ? <ActivityIndicator color="#09090b" /> : <Text style={styles.actionButtonText}>Confirm Boarding</Text>}
+              </TouchableOpacity>
+            </View>
+
+            {loadingManifest && <ActivityIndicator color="#10b981" style={{ marginVertical: 12 }} />}
+
+            {manifest && (
+              <View style={{ gap: 8 }}>
+                <View style={styles.manifestSummary}>
+                  <Text style={styles.summaryItem}>Booked: {manifest.summary.totalSeatsBooked}</Text>
+                  <Text style={styles.summaryItem}>Boarded: {manifest.summary.totalBoardedSeats}</Text>
+                  <Text style={styles.summaryItem}>Capacity: {manifest.summary.capacity}</Text>
+                </View>
+
+                {manifest.passengers.length === 0 ? (
+                  <Text style={styles.muted}>No passengers booked on this trip yet.</Text>
+                ) : (
+                  manifest.passengers.map((p, idx) => (
+                    <View key={idx} style={styles.passengerCard}>
+                      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                        <Text style={styles.passengerName}>{p.passengerName}</Text>
+                        <View style={[styles.badge, p.boardingStatus === "BOARDED" ? styles.badgeSuccess : styles.badgePending]}>
+                          <Text style={styles.badgeText}>{p.boardingStatus}</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.muted}>Seats: {p.seatNumbers.join(", ") || p.seats} | Phone: {p.passengerPhone}</Text>
+                      <Text style={styles.muted}>{p.fromStage} → {p.toStage} ({p.bookingReference})</Text>
+                    </View>
+                  ))
+                )}
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* TAB 3: RATINGS & REVIEWS */}
+        {activeTab === "ratings" && (
+          <View style={styles.tabContent}>
+            <Text style={styles.sectionTitle}>Your Service Ratings</Text>
+
+            {loadingRatings && <ActivityIndicator color="#10b981" />}
+
+            {ratings ? (
+              <View style={{ gap: 12 }}>
+                <View style={styles.ratingHero}>
+                  <Text style={styles.ratingBigNumber}>{ratings.overall.average ? ratings.overall.average.toFixed(2) : "5.0"}</Text>
+                  <Text style={styles.muted}>Average rating across {ratings.overall.count} verified rides</Text>
+                </View>
+
+                <Text style={styles.subTitle}>Recent Passenger Feedback</Text>
+                {ratings.items.length === 0 ? (
+                  <Text style={styles.muted}>No written reviews received yet.</Text>
+                ) : (
+                  ratings.items.map(r => (
+                    <View key={r.id} style={styles.feedbackCard}>
+                      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                        <Text style={styles.stars}>{"★".repeat(r.stars)}{"☆".repeat(5 - r.stars)}</Text>
+                        <Text style={styles.muted}>{new Date(r.createdAt).toLocaleDateString("en-KE")}</Text>
+                      </View>
+                      {r.comment ? <Text style={styles.comment}>"{r.comment}"</Text> : <Text style={styles.muted}>Rating without comment</Text>}
+                      <Text style={styles.muted}>Passenger: {r.passengerName} {r.routeName ? `· ${r.routeName}` : ""}</Text>
+                    </View>
+                  ))
+                )}
+              </View>
+            ) : (
+              <Text style={styles.muted}>No rating history available for this SACCO.</Text>
+            )}
+          </View>
+        )}
+
+        {/* TAB 4: INCIDENT REPORTING */}
+        {activeTab === "incident" && (
+          <View style={styles.tabContent}>
+            <Text style={styles.sectionTitle}>Report Road Incident</Text>
+            <Text style={styles.muted}>Alert the SACCO dispatcher immediately of delays or road issues:</Text>
+
+            <View style={styles.incidentCard}>
+              <Text style={styles.label}>Category</Text>
+              <View style={styles.categoryRow}>
+                {["BREAKDOWN", "ACCIDENT", "POLICE_STOPPAGE", "PASSENGER_DISPUTE"].map(cat => (
+                  <TouchableOpacity
+                    key={cat}
+                    style={[styles.categoryPill, incidentCategory === cat && styles.categoryPillActive]}
+                    onPress={() => setIncidentCategory(cat)}
+                  >
+                    <Text style={[styles.categoryText, incidentCategory === cat && styles.categoryTextActive]}>
+                      {cat.replace("_", " ")}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.label}>Severity</Text>
+              <View style={styles.categoryRow}>
+                {["LOW", "MEDIUM", "HIGH", "CRITICAL"].map(sev => (
+                  <TouchableOpacity
+                    key={sev}
+                    style={[styles.categoryPill, incidentSeverity === sev && styles.categoryPillActive]}
+                    onPress={() => setIncidentSeverity(sev)}
+                  >
+                    <Text style={[styles.categoryText, incidentSeverity === sev && styles.categoryTextActive]}>{sev}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.label}>Description</Text>
+              <TextInput
+                style={[styles.input, { height: 80 }]}
+                value={incidentDesc}
+                onChangeText={setIncidentDesc}
+                placeholder="Describe current status, location or assistance needed..."
+                placeholderTextColor="#71717a"
+                multiline
+              />
+
+              {incidentNotice ? <Text style={styles.noticeText}>{incidentNotice}</Text> : null}
+
+              <TouchableOpacity
+                style={[styles.actionButton, styles.actionStop, { marginTop: 12 }]}
+                onPress={() => void submitIncident()}
+                disabled={incidentBusy || !incidentDesc.trim()}
+              >
+                {incidentBusy ? <ActivityIndicator color="#fafafa" /> : <Text style={styles.actionButtonText}>Submit Incident Alert</Text>}
+              </TouchableOpacity>
             </View>
           </View>
-        ))}
+        )}
 
+        {/* Support & Settings Panel */}
         <View style={styles.supportCard}>
-          <Text style={styles.sectionTitle}>Settings & help</Text>
-          <Text style={styles.muted}>Background location is needed to keep the dispatcher updated when your screen is locked. Tracking starts only after a trip enters transit.</Text>
-          <Text style={styles.muted}>If GPS is not updating, check location permissions and network access. Pending points are temporary and can be lost if the app is closed.</Text>
+          <Text style={styles.sectionTitle}>Settings & Diagnostics</Text>
+          <Text style={styles.muted}>
+            Background location is needed to keep the dispatcher updated when your screen is locked.
+            If GPS is not updating, ensure high accuracy permissions and network access are granted.
+          </Text>
           <TouchableOpacity style={styles.settingsButton} onPress={() => void openDeviceSettings()}>
-            <Text style={styles.ghostButtonText}>Open device app settings</Text>
+            <Text style={styles.ghostButtonText}>Open Device App Settings</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -317,33 +659,61 @@ export default function App() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#09090b" },
-  scroll: { padding: 16, gap: 12 },
-  loginCard: { padding: 24, gap: 8 },
+  scroll: { padding: 16, gap: 14 },
+  loginCard: { padding: 24, gap: 10, justifyContent: "center", flex: 1 },
   kicker: { color: "#a1a1aa", fontSize: 11, fontWeight: "700", letterSpacing: 1.5 },
   title: { color: "#fafafa", fontSize: 24, fontWeight: "700" },
-  headerTitle: { color: "#fafafa", fontSize: 22, fontWeight: "700" },
+  subTitle: { color: "#fafafa", fontSize: 16, fontWeight: "700", marginBottom: 4 },
+  headerTitle: { color: "#fafafa", fontSize: 20, fontWeight: "700" },
   muted: { color: "#a1a1aa", fontSize: 13 },
   label: { color: "#e4e4e7", fontSize: 12, fontWeight: "600", marginTop: 8 },
-  input: { backgroundColor: "#18181b", color: "#fafafa", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", fontSize: 16 },
-  error: { color: "#f87171", fontSize: 13 },
+  input: { backgroundColor: "#18181b", color: "#fafafa", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", fontSize: 15 },
+  error: { color: "#f87171", fontSize: 13, marginHorizontal: 16 },
   primaryButton: { backgroundColor: "#fafafa", padding: 14, borderRadius: 8, alignItems: "center", marginTop: 16 },
   primaryButtonText: { color: "#09090b", fontWeight: "700", fontSize: 16 },
-  header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingTop: 8 },
   ghostButton: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: "#27272a" },
   ghostButtonText: { color: "#e4e4e7", fontSize: 12 },
-  statusActive: { backgroundColor: "rgba(16, 185, 129, 0.12)", borderWidth: 1, borderColor: "#10b981", padding: 12, borderRadius: 8 },
-  statusIdle: { backgroundColor: "#18181b", borderWidth: 1, borderColor: "#27272a", padding: 12, borderRadius: 8 },
-  statusText: { color: "#e4e4e7", fontSize: 13, fontWeight: "600" },
-  sectionTitle: { color: "#fafafa", fontSize: 18, fontWeight: "700", marginTop: 8 },
+  statusActive: { backgroundColor: "rgba(16, 185, 129, 0.12)", borderWidth: 1, borderColor: "#10b981", padding: 10, borderRadius: 8, marginHorizontal: 16, marginTop: 8 },
+  statusIdle: { backgroundColor: "#18181b", borderWidth: 1, borderColor: "#27272a", padding: 10, borderRadius: 8, marginHorizontal: 16, marginTop: 8 },
+  statusText: { color: "#e4e4e7", fontSize: 13, fontWeight: "600", textAlign: "center" },
+  tabBar: { flexDirection: "row", marginHorizontal: 16, marginTop: 10, backgroundColor: "#18181b", borderRadius: 8, padding: 4, gap: 4 },
+  tabButton: { flex: 1, paddingVertical: 8, alignItems: "center", borderRadius: 6 },
+  tabButtonActive: { backgroundColor: "#27272a" },
+  tabText: { color: "#a1a1aa", fontSize: 12, fontWeight: "600" },
+  tabTextActive: { color: "#fafafa" },
+  tabContent: { gap: 10 },
+  sectionTitle: { color: "#fafafa", fontSize: 18, fontWeight: "700" },
   tripCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 10, borderWidth: 1, borderColor: "#27272a", gap: 6 },
-  supportCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 12, borderWidth: 1, borderColor: "#3f3f46", gap: 10, marginTop: 8, shadowColor: "#000", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 14, elevation: 6 },
-  settingsButton: { alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 9, borderRadius: 8, borderWidth: 1, borderColor: "#52525b" },
-  tripHeader: { flexDirection: "row", justifyContent: "space-between" },
-  tripId: { color: "#fafafa", fontWeight: "700" },
-  tripStatus: { color: "#10b981", fontSize: 12, fontWeight: "700" },
+  tripCardSelected: { borderColor: "#10b981" },
+  tripHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  tripId: { color: "#fafafa", fontWeight: "700", fontSize: 15 },
+  badge: { backgroundColor: "#27272a", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  badgeSuccess: { backgroundColor: "rgba(16, 185, 129, 0.2)" },
+  badgePending: { backgroundColor: "rgba(245, 158, 11, 0.2)" },
+  badgeText: { color: "#10b981", fontSize: 11, fontWeight: "700" },
   actionRow: { marginTop: 8 },
-  actionButton: { backgroundColor: "#27272a", padding: 10, borderRadius: 6, alignItems: "center" },
+  actionButton: { backgroundColor: "#27272a", padding: 12, borderRadius: 6, alignItems: "center" },
   actionGo: { backgroundColor: "#10b981" },
   actionStop: { backgroundColor: "#dc2626" },
-  actionButtonText: { color: "#fafafa", fontWeight: "700", fontSize: 14 }
+  actionButtonText: { color: "#fafafa", fontWeight: "700", fontSize: 14 },
+  verifyCard: { backgroundColor: "#18181b", padding: 14, borderRadius: 10, borderWidth: 1, borderColor: "#27272a", gap: 8 },
+  noticeText: { color: "#10b981", fontSize: 13, fontWeight: "600" },
+  manifestSummary: { flexDirection: "row", justifyContent: "space-around", backgroundColor: "#18181b", padding: 10, borderRadius: 8 },
+  summaryItem: { color: "#fafafa", fontSize: 13, fontWeight: "600" },
+  passengerCard: { backgroundColor: "#18181b", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", gap: 4 },
+  passengerName: { color: "#fafafa", fontWeight: "700", fontSize: 14 },
+  ratingHero: { backgroundColor: "#18181b", padding: 20, borderRadius: 10, alignItems: "center", gap: 6 },
+  ratingBigNumber: { color: "#eab308", fontSize: 36, fontWeight: "800" },
+  feedbackCard: { backgroundColor: "#18181b", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", gap: 4 },
+  stars: { color: "#eab308", fontSize: 14 },
+  comment: { color: "#fafafa", fontStyle: "italic", fontSize: 14 },
+  incidentCard: { backgroundColor: "#18181b", padding: 14, borderRadius: 10, borderWidth: 1, borderColor: "#27272a", gap: 8 },
+  categoryRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  categoryPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: "#27272a" },
+  categoryPillActive: { borderColor: "#10b981", backgroundColor: "rgba(16, 185, 129, 0.15)" },
+  categoryText: { color: "#a1a1aa", fontSize: 11, fontWeight: "600" },
+  categoryTextActive: { color: "#10b981" },
+  supportCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 12, borderWidth: 1, borderColor: "#3f3f46", gap: 8, marginTop: 12 },
+  settingsButton: { alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: "#52525b" }
 });

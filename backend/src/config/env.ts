@@ -11,8 +11,25 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(8080),
   DATABASE_URL: z.string().min(1),
   JWT_SECRET: z.string().min(32).refine((value) => !isPlaceholderSecret(value), "JWT_SECRET must be a unique secret that is not a placeholder"),
+  FIELD_ENCRYPTION_KEY: z.string().min(32).refine((value) => !isPlaceholderSecret(value), "FIELD_ENCRYPTION_KEY must be a unique, non-placeholder 256-bit secret used for phone encryption at rest"),
   JWT_ISSUER: z.string().min(1).default("matatu-os"),
   JWT_AUDIENCE: z.string().min(1).default("matatu-os-users"),
+  JWT_PREVIOUS_SECRETS: z
+    .string()
+    .optional()
+    .transform((value) =>
+      (value ?? "")
+        .split(",")
+        .map((secret) => secret.trim())
+        .filter(Boolean)
+    )
+    .refine(
+      (secrets) =>
+        secrets.every(
+          (secret) => secret.length >= 32 && !isPlaceholderSecret(secret)
+        ),
+      "Every JWT_PREVIOUS_SECRETS entry must be a unique, non-placeholder secret of at least 32 characters"
+    ),
   WEB_ORIGIN: z.string().url().default("http://127.0.0.1:3001"),
   TRUST_PROXY: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900000),

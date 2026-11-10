@@ -1,7 +1,19 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { BoardingVerification, DailyOperationsRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
+import type { BoardingVerification, DailyOperationsRow, DriverAdminRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, NotificationItem, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, PassengerSummary, PaymentTransactionRow, PaymentTotals, RatingsResponse, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoFeature, SaccoPlan, SaccoSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
+import { FEATURE_LABELS, planHasFeature } from "@matatu/shared-types";
+
+const PREMIUM_SECTIONS: Record<string, SaccoFeature> = {
+  intelligence: "analytics_exports",
+  reports: "analytics_exports",
+  radar: "fleet_map_tracking",
+  finance: "finance_ledger_payouts",
+  payments: "finance_ledger_payouts",
+  incidents: "incidents_crm",
+  drivers: "incidents_crm",
+  passengers: "incidents_crm"
+};
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
@@ -11,15 +23,21 @@ const empty: ResourceState = { sacco: null, vehicles: [], routes: [], trips: [] 
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const navigationItems = [
-  { id: "overview", label: "Overview" },
+  { id: "overview", label: "Dashboard" },
   { id: "intelligence", label: "Operations intelligence" },
-  { id: "radar", label: "Live map & radar" },
-  { id: "fleet", label: "Fleet & drivers" },
+  { id: "radar", label: "Live tracking" },
+  { id: "fleet", label: "Drivers & fleet" },
+  { id: "drivers", label: "Drivers" },
+  { id: "passengers", label: "Passengers" },
   { id: "routes", label: "Routes & fares" },
   { id: "trips", label: "Trips & schedules" },
+  { id: "payments", label: "M-Pesa payments" },
   { id: "finance", label: "Financial ledger" },
   { id: "refunds", label: "Refund review" },
   { id: "incidents", label: "Incidents" },
+  { id: "notifications", label: "Notifications" },
+  { id: "ratings", label: "Driver ratings" },
+  { id: "reports", label: "Reports" },
   { id: "support", label: "Settings & help" }
 ];
 
@@ -66,7 +84,15 @@ function App() {
   const [operationsAlerts, setOperationsAlerts] = useState<OperationsAlertsResponse | null>(null);
   const [analytics, setAnalytics] = useState<OperationsAnalytics | null>(null);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [passengersList, setPassengersList] = useState<PassengerSummary[]>([]);
+  const [driversList, setDriversList] = useState<DriverAdminRow[]>([]);
+  const [paymentRows, setPaymentRows] = useState<PaymentTransactionRow[]>([]);
+  const [paymentTotals, setPaymentTotals] = useState<PaymentTotals | null>(null);
+  const [notificationsList, setNotificationsList] = useState<NotificationItem[]>([]);
+  const [ratingsData, setRatingsData] = useState<RatingsResponse | null>(null);
+  const [directoryQuery, setDirectoryQuery] = useState("");
   const [exportingDataset, setExportingDataset] = useState<OperationsExportDataset | null>(null);
+  const [plan, setPlan] = useState<SaccoPlan | null>(null);
   const mapItems: LiveTripMapItem[] = fleetRadar.map(item => ({
     tripId: item.tripId,
     status: item.status,
@@ -99,6 +125,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (!user || !workspaceLoaded || !saccoId) return;
+    if (!planHasFeature(plan ?? "BASIC", "fleet_map_tracking")) return;
     let active = true;
     const refreshRadar = async () => {
       try {
@@ -113,7 +140,7 @@ function App() {
     };
     const interval = window.setInterval(() => void refreshRadar(), 30_000);
     return () => { active = false; window.clearInterval(interval); };
-  }, [user, workspaceLoaded, saccoId]);
+  }, [user, workspaceLoaded, saccoId, plan]);
   useEffect(() => {
     if (!user || !workspaceLoaded || !saccoId) return;
     let active = true;
@@ -130,23 +157,37 @@ function App() {
   }, [user, workspaceLoaded, saccoId]);
   async function loadWorkspace(id: string, role?: UserSummary["role"]) {
     const workspaceId = id.trim();
-    if (!workspaceId) { setError("Enter a SACCO ID to load its workspace."); setResources(empty); setWorkspaceLoaded(false); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); return; }
+    if (!workspaceId) { setError("Enter a SACCO ID to load its workspace."); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); return; }
     setLoading(true); setError(null); setSuccess(null); setResources(empty); setWorkspaceLoaded(false);
-    setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null);
+    setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null);
     try {
       const [sacco, vehicles, routes, trips] = await Promise.all([
         api.sacco(workspaceId), api.vehicles(workspaceId), api.routes(workspaceId), api.trips(workspaceId)
       ]);
+      const plan: SaccoPlan = sacco.plan;
       const canViewFinance = (role ?? user?.role) === "SACCO_ADMIN";
-      const [ledgerResult, payoutsResult, refundsResult, incidentsResult, radarResult, alertsResult, analyticsResult] = await Promise.allSettled([
-        canViewFinance ? api.financialLedger(workspaceId) : Promise.resolve(null),
-        canViewFinance ? api.payouts(workspaceId) : Promise.resolve([] as PayoutSummary[]),
+      // Premium groups skip their API calls entirely when the tenant's plan lacks the feature, so a
+      // BASIC workspace never fires gated endpoints (the backend would 403 anyway) and shows locks.
+      const entLedger = canViewFinance && planHasFeature(plan, "finance_ledger_payouts");
+      const entPayments = planHasFeature(plan, "finance_ledger_payouts");
+      const entAnalytics = canViewFinance && planHasFeature(plan, "analytics_exports");
+      const entCrm = planHasFeature(plan, "incidents_crm");
+      const entRadar = planHasFeature(plan, "fleet_map_tracking");
+      const [ledgerResult, payoutsResult, refundsResult, incidentsResult, radarResult, alertsResult, analyticsResult, passengersResult, driversResult, paymentsResult, notificationsResult, ratingsResult] = await Promise.allSettled([
+        entLedger ? api.financialLedger(workspaceId) : Promise.resolve(null),
+        entLedger ? api.payouts(workspaceId) : Promise.resolve([] as PayoutSummary[]),
         canViewFinance ? api.refundQueue(workspaceId) : Promise.resolve([] as RefundQueueItem[]),
-        api.incidents(workspaceId),
-        api.fleetRadar(workspaceId),
+        entCrm ? api.incidents(workspaceId) : Promise.resolve([] as IncidentReportSummary[]),
+        entRadar ? api.fleetRadar(workspaceId) : Promise.resolve([] as FleetRadarItem[]),
         api.operationsAlerts(workspaceId),
-        canViewFinance ? api.operationsAnalytics(workspaceId) : Promise.resolve(null)
+        entAnalytics ? api.operationsAnalytics(workspaceId) : Promise.resolve(null),
+        entCrm ? api.passengers(workspaceId) : Promise.resolve({ passengers: [] } as unknown as Awaited<ReturnType<typeof api.passengers>>),
+        entCrm ? api.drivers(workspaceId) : Promise.resolve({ drivers: [] } as unknown as Awaited<ReturnType<typeof api.drivers>>),
+        entPayments ? api.paymentTransactions(workspaceId) : Promise.resolve({ transactions: [], totals: null } as unknown as Awaited<ReturnType<typeof api.paymentTransactions>>),
+        api.notifications(workspaceId),
+        api.ratings(workspaceId)
       ]);
+      setPlan(plan);
       setResources({ sacco, vehicles, routes, trips });
       const warnings: string[] = [];
       if (ledgerResult.status === "fulfilled" && ledgerResult.value) {
@@ -169,6 +210,16 @@ function App() {
       else warnings.push(`Operations alerts: ${alertsResult.reason instanceof Error ? alertsResult.reason.message : "Unable to load operational alerts"}`);
       if (analyticsResult.status === "fulfilled" && analyticsResult.value) setAnalytics(analyticsResult.value);
       else if (analyticsResult.status === "rejected") setAnalyticsError(analyticsResult.reason instanceof Error ? analyticsResult.reason.message : "Unable to load operations analytics");
+      if (passengersResult.status === "fulfilled") setPassengersList(passengersResult.value.passengers);
+      else warnings.push(`Passengers: ${passengersResult.reason instanceof Error ? passengersResult.reason.message : "Unable to load passenger records"}`);
+      if (driversResult.status === "fulfilled") setDriversList(driversResult.value.drivers);
+      else warnings.push(`Drivers: ${driversResult.reason instanceof Error ? driversResult.reason.message : "Unable to load driver records"}`);
+      if (paymentsResult.status === "fulfilled") { setPaymentRows(paymentsResult.value.transactions); setPaymentTotals(paymentsResult.value.totals); }
+      else warnings.push(`Payments: ${paymentsResult.reason instanceof Error ? paymentsResult.reason.message : "Unable to load payment records"}`);
+      if (notificationsResult.status === "fulfilled") setNotificationsList(notificationsResult.value.items);
+      else warnings.push(`Notifications: ${notificationsResult.reason instanceof Error ? notificationsResult.reason.message : "Unable to load notifications"}`);
+      if (ratingsResult.status === "fulfilled") setRatingsData(ratingsResult.value);
+      else warnings.push(`Driver ratings: ${ratingsResult.reason instanceof Error ? ratingsResult.reason.message : "Unable to load driver ratings"}`);
       setWorkspaceWarnings(warnings);
       setSaccoId(workspaceId);
       setWorkspaceLoaded(true);
@@ -179,7 +230,7 @@ function App() {
     }
   }
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) throw new Error("Use a SACCO admin or dispatcher account to access this app."); api.setToken(result.accessToken); const profile = await api.me(); const id = resolveSaccoId(profile); if (!id) throw new Error("No active SACCO membership is assigned to this admin."); sessionStorage.setItem("matatu_admin_token", result.accessToken); setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role); } catch (cause) { api.setToken(undefined); sessionStorage.removeItem("matatu_admin_token"); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setError(null); setSuccess(null); }
+  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); }
   async function createVehicle(event: React.FormEvent) {
     event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
     try {
@@ -384,15 +435,25 @@ function App() {
   const openIncidentCount = incidentsList.filter(incident => incident.status === "REPORTED").length;
   const alertBadgeCount = (operationsAlerts?.counts.critical ?? 0) + (operationsAlerts?.counts.warning ?? 0);
   const topAlerts = operationsAlerts?.alerts.slice(0, 6) ?? [];
+  const directoryQuery2 = directoryQuery.trim().toLowerCase();
+  const visiblePassengers = passengersList.filter(p => `${p.displayName} ${p.phone}`.toLowerCase().includes(directoryQuery2));
+  const visibleDrivers = driversList.filter(d => `${d.displayName} ${d.phone} ${d.licenseNo} ${d.assignedVehicles.map(v => v.plateNumber).join(" ")}`.toLowerCase().includes(directoryQuery2));
+  const visiblePayments = paymentRows.filter(p => `${p.bookingReference} ${p.passengerName} ${p.phone ?? ""} ${p.status} ${p.routeName} ${p.providerRef ?? ""}`.toLowerCase().includes(directoryQuery2));
+  const attentionNotifications = notificationsList.filter(n => n.severity === "CRITICAL" || n.severity === "WARNING");
+  const isPlanKnown = plan !== null;
+  const currentPlan: SaccoPlan = plan ?? "BASIC";
+  const lockedPremiumFeatures = (Object.values(PREMIUM_SECTIONS) as SaccoFeature[])
+    .filter((feature, index, all) => all.indexOf(feature) === index && !planHasFeature(currentPlan, feature));
+  const navIsLocked = (id: string): boolean => { const feature = PREMIUM_SECTIONS[id]; if (!feature || !isPlanKnown) return false; return !planHasFeature(currentPlan, feature); };
   if (!user) return <main className="auth"><form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker">SACCO ADMIN CONSOLE</span><h1>Run every trip with confidence.</h1><p>Fleet, routes and operations in one tenant-secured workspace.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button></form></main>;
   const liveTrips = resources.trips.filter(t => ["BOARDING", "IN_TRANSIT"].includes(t.status)).length;
   return <div className="shell">
     <aside className={mobileNavOpen ? "sidebar open" : "sidebar"}>
-      <div className="brand"><span className="mark mini">M</span><strong>{resources.sacco?.name ?? "SACCO OS"}</strong></div>
+      <div className="brand"><span className="mark mini">M</span><strong>{resources.sacco?.name ?? "SACCO OS"}</strong>{isPlanKnown && <span className={`pill plan ${currentPlan.toLowerCase()}`}>{currentPlan}</span>}</div>
       <button className="nav-toggle" aria-expanded={mobileNavOpen} aria-controls="admin-navigation" onClick={() => setMobileNavOpen(open => !open)}>Menu</button>
       <span className="kicker side">OPERATIONS</span>
       <nav id="admin-navigation" aria-label="Main navigation">
-        {navigationItems.filter(({ id }) => (id !== "finance" && id !== "refunds") || user.role === "SACCO_ADMIN").map(({ id, label }) => <a key={id} href={`#${id}`} className={activeSection === id ? "selected" : ""} aria-current={activeSection === id ? "location" : undefined} onClick={() => { setActiveSection(id); setMobileNavOpen(false); }}>{label}</a>)}
+        {navigationItems.filter(({ id }) => ((id !== "finance" && id !== "refunds") || user.role === "SACCO_ADMIN") && !navIsLocked(id)).map(({ id, label }) => <a key={id} href={`#${id}`} className={activeSection === id ? "selected" : ""} aria-current={activeSection === id ? "location" : undefined} onClick={() => { setActiveSection(id); setMobileNavOpen(false); }}>{label}</a>)}
       </nav>
       <footer><small>{user.displayName}</small><small>{user.role.replace("_", " ")}</small><button className="link" onClick={signOut}>Sign out</button></footer>
     </aside>
@@ -420,7 +481,7 @@ function App() {
         </div>
       </section>}
       {loading && !workspaceLoaded && <section className="loading-skeleton" aria-label="Loading workspace" aria-busy="true"><div className="skeleton-grid">{[1, 2, 3, 4].map(item => <div className="skeleton-card" key={item}><span /><strong /><small /></div>)}</div><div className="skeleton-panels"><div /><div /></div></section>}
-      <section id="overview" className={workspaceLoaded ? "dashboard-section" : "dashboard-section loading-hidden"}><section className="stats"><Stat label="Active vehicles" value={resources.vehicles.filter(v => v.active).length} total={resources.vehicles.length} ratio={resources.vehicles.length ? resources.vehicles.filter(v => v.active).length / resources.vehicles.length : null} /><Stat label="Network routes" value={resources.routes.filter(r => r.active).length} total={resources.routes.length} ratio={resources.routes.length ? resources.routes.filter(r => r.active).length / resources.routes.length : null} /><Stat label="Live trips" value={liveTrips} total={resources.trips.length} ratio={resources.trips.length ? liveTrips / resources.trips.length : null} /><Stat label="Fleet capacity" value={resources.vehicles.reduce((sum, v) => sum + v.capacity, 0)} total={null} note="Total seats across the registered fleet" /></section><section className="columns"><article className="card"><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Vehicles</h2></div><span className="count">{visibleVehicles.length}</span></div>{visibleVehicles.length ? <div className="rows">{visibleVehicles.slice(0, 8).map(v => <div className="row" key={v.id}><span className="vehicle-icon">▰</span><div><strong>{v.fleetNumber}</strong><small>{v.plateNumber} · {v.capacity} seats</small></div><i className={v.active ? "on" : "off"}>{v.active ? "Operational" : "Inactive"}</i></div>)}</div> : <Empty text={query ? "No vehicles match this search." : "No vehicles registered for this SACCO."} />}</article><article className="card"><div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Trips</h2></div><span className="count">{visibleTrips.length}</span></div>{visibleTrips.length ? <div className="rows">{visibleTrips.slice(0, 8).map(t => <div className="row" key={t.id}><span className="trip-time">{new Date(t.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><div><strong>{t.status.replace("_", " ")}</strong><small>Vehicle {t.vehicleId.slice(0, 8)} · Driver {t.driverId.slice(0, 8)}</small></div><i className={t.status === "IN_TRANSIT" ? "on" : "neutral"}>{t.status === "IN_TRANSIT" ? "In progress" : "Scheduled"}</i></div>)}</div> : <Empty text={query ? "No trips match this search." : "No trips scheduled for this workspace."} />}</article></section></section>
+      <section id="overview" className={workspaceLoaded ? "dashboard-section" : "dashboard-section loading-hidden"}><section className="stats"><Stat label="Active vehicles" value={resources.vehicles.filter(v => v.active).length} total={resources.vehicles.length} ratio={resources.vehicles.length ? resources.vehicles.filter(v => v.active).length / resources.vehicles.length : null} /><Stat label="Network routes" value={resources.routes.filter(r => r.active).length} total={resources.routes.length} ratio={resources.routes.length ? resources.routes.filter(r => r.active).length / resources.routes.length : null} /><Stat label="Live trips" value={liveTrips} total={resources.trips.length} ratio={resources.trips.length ? liveTrips / resources.trips.length : null} /><Stat label="Fleet capacity" value={resources.vehicles.reduce((sum, v) => sum + v.capacity, 0)} total={null} note="Total seats across the registered fleet" /></section><section className="columns"><article className="card"><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Vehicles</h2></div><span className="count">{visibleVehicles.length}</span></div>{visibleVehicles.length ? <div className="rows">{visibleVehicles.slice(0, 8).map(v => <div className="row" key={v.id}><span className="vehicle-icon">▰</span><div><strong>{v.fleetNumber}</strong><small>{v.plateNumber} · {v.capacity} seats</small></div><i className={v.active ? "on" : "off"}>{v.active ? "Operational" : "Inactive"}</i></div>)}</div> : <Empty text={query ? "No vehicles match this search." : "No vehicles registered for this SACCO."} />}</article><article className="card"><div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Trips</h2></div><span className="count">{visibleTrips.length}</span></div>{visibleTrips.length ? <div className="rows">{visibleTrips.slice(0, 8).map(t => <div className="row" key={t.id}><span className="trip-time">{new Date(t.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><div><strong>{t.status.replace("_", " ")}</strong><small>{resources.vehicles.find(v => v.id === t.vehicleId)?.plateNumber ?? `Vehicle ${t.vehicleId.slice(0, 8)}`} · {resources.vehicles.flatMap(v => v.assignments ?? []).find(a => a.driverId === t.driverId)?.driver.user.displayName ?? "Unassigned driver"}</small></div><i className={t.status === "IN_TRANSIT" ? "on" : "neutral"}>{t.status === "IN_TRANSIT" ? "In progress" : "Scheduled"}</i></div>)}</div> : <Empty text={query ? "No trips match this search." : "No trips scheduled for this workspace."} />}</article></section>{isPlanKnown && <section className="card plan-summary" aria-label="Subscription plan"><div className="card-head"><div><span className="kicker">SUBSCRIPTION</span><h2>{currentPlan === "PREMIUM" ? "Premium plan" : "Basic plan"}</h2></div><span className={`pill plan ${currentPlan.toLowerCase()}`}>{currentPlan}</span></div>{lockedPremiumFeatures.length ? <><p className="muted">Your workspace is on the Basic plan. Daily operations — fleet, routes, trips, dispatch, M-Pesa collections and safety reports — stay fully available. These Premium modules are waiting when you upgrade:</p><ul className="plan-features">{lockedPremiumFeatures.map(feature => <li key={feature}><span className="lock-icon" aria-hidden="true">🔒</span>{FEATURE_LABELS[feature]}</li>)}</ul></> : <p className="muted">All Premium modules are active: {Object.values(PREMIUM_SECTIONS).filter((feature, index, all) => all.indexOf(feature) === index).map(feature => FEATURE_LABELS[feature]).join(", ")}.</p>}</section>}</section>
       <section id="intelligence" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Operations intelligence">
         <div className="card-head">
           <div><span className="kicker">LIVE OPERATIONS INTELLIGENCE</span><h2>Command centre</h2></div>
@@ -460,6 +521,40 @@ function App() {
         )}
       </section>
       <section id="fleet" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Register any transit vehicle</h2></div></div><form className="manage-form" onSubmit={createVehicle}><label>Fleet number<input required value={vehicleDraft.fleetNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, fleetNumber: event.target.value })} /></label><label>Number plate<input required value={vehicleDraft.plateNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, plateNumber: event.target.value })} /></label><label>Vehicle class<select value={vehicleDraft.vehicleClass} onChange={event => { const vClass = event.target.value; const defaultCap = vClass === "SHUTTLE" ? "8" : vClass === "FOURTEEN_SEATER" ? "14" : vClass === "MINIBUS" ? "33" : "62"; setVehicleDraft({ ...vehicleDraft, vehicleClass: vClass, capacity: defaultCap }); }}><option value="FOURTEEN_SEATER">14-Seater Standard Matatu (Nissan/Toyota HiAce)</option><option value="MINIBUS">25-33 Seater Minibus (Rosa/Coaster/FRR)</option><option value="BUS">40-67 Seater Coach / Bus (Scania/Isuzu FSR/Hino)</option><option value="SHUTTLE">7-10 Seater Executive Shuttle (Noah/Voxy/Alphard)</option></select></label><label>Model / Body type<input placeholder="e.g. Isuzu FRR 33-seater" value={vehicleDraft.modelName} onChange={event => setVehicleDraft({ ...vehicleDraft, modelName: event.target.value })} /></label><label>Seat capacity<input required type="number" min="1" max="120" value={vehicleDraft.capacity} onChange={event => setVehicleDraft({ ...vehicleDraft, capacity: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add vehicle</button></form><div className="rows">{resources.vehicles.map(vehicle => <div className="row" key={vehicle.id}><span className="vehicle-icon">▰</span><div><strong>{vehicle.fleetNumber}</strong><small>{vehicle.plateNumber} · {vehicle.capacity} seats ({vehicle.vehicleClass?.replace("_", " ") ?? "Transit"}{vehicle.modelName ? ` · ${vehicle.modelName}` : ""})</small></div><span>{vehicle.assignments?.map(assignment => assignment.driver.user.displayName).join(", ") || "No driver assigned"}</span></div>)}</div></section>
+      <section id="drivers" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Driver management">
+        <div className="card-head"><div><span className="kicker">DRIVER MANAGEMENT</span><h2>Drivers ({driversList.length})</h2></div><label className="global-search" style={{ maxWidth: 260 }}><span aria-hidden="true">⌕</span><input aria-label="Search drivers" placeholder="Filter drivers…" value={directoryQuery} onChange={event => setDirectoryQuery(event.target.value)} /></label></div>
+        {visibleDrivers.length ? (
+          <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Driver</th><th scope="col">Phone</th><th scope="col">Licence</th><th scope="col">Verification</th><th scope="col">Assigned vehicles</th><th scope="col">Active routes</th><th scope="col">Status</th></tr></thead><tbody>
+            {visibleDrivers.map(driver => <tr key={driver.id}>
+              <td><div className="profile-chip"><span className="avatar">{driver.displayName.slice(0, 1).toUpperCase()}</span><div><strong>{driver.displayName}</strong></div></div></td>
+              <td>{driver.phone}</td>
+              <td><code>{driver.licenseNo}</code></td>
+              <td>{driver.verifiedAt ? <span className="status-pill completed">Verified {new Date(driver.verifiedAt).toLocaleDateString("en-KE")}</span> : <span className="status-pill scheduled">Pending</span>}</td>
+              <td>{driver.assignedVehicles.length ? driver.assignedVehicles.map(v => `${v.fleetNumber} (${v.plateNumber})`).join(", ") : <span className="muted">Unassigned</span>}</td>
+              <td>{driver.assignedRoutes.length ? driver.assignedRoutes.join(" · ") : <span className="muted">—</span>}</td>
+              <td><span className={`status-pill ${driver.membershipStatus === "ACTIVE" ? "completed" : driver.membershipStatus === "SUSPENDED" ? "critical" : "scheduled"}`}>{driver.membershipStatus.replace("_", " ")}</span></td>
+            </tr>)}
+          </tbody></table></div>
+        ) : <Empty text={directoryQuery ? "No drivers match this filter." : "No drivers are registered for this SACCO."} />}
+        <p className="muted">Vehicle and route assignments, and driver suspension, are managed by your platform administrator through the creator console.</p>
+      </section>
+      <section id="passengers" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Passenger management">
+        <div className="card-head"><div><span className="kicker">PASSENGER MANAGEMENT</span><h2>Passengers ({passengersList.length})</h2></div><span className="fresh">{passengersList.length ? `${passengersList.reduce((sum, p) => sum + p.totalTrips, 0)} lifetime trips` : "No trips yet"}</span></div>
+        {visiblePassengers.length ? (
+          <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Passenger</th><th scope="col">Phone</th><th scope="col">Registered</th><th scope="col">Total trips</th><th scope="col">Completed</th><th scope="col">Active bookings</th><th scope="col">Paid</th><th scope="col">Last trip</th></tr></thead><tbody>
+            {visiblePassengers.map(passenger => <tr key={passenger.id}>
+              <td><strong>{passenger.displayName}</strong></td>
+              <td>{passenger.phone}</td>
+              <td>{new Date(passenger.registeredAt).toLocaleDateString("en-KE", { dateStyle: "medium" })}</td>
+              <td>{passenger.totalTrips}</td>
+              <td>{passenger.completedTrips}</td>
+              <td>{passenger.activeBookings}</td>
+              <td>{formatMinor(passenger.totalPaidMinor, passenger.currency)}</td>
+              <td>{passenger.lastTripAt ? new Date(passenger.lastTripAt).toLocaleDateString("en-KE", { dateStyle: "medium" }) : "—"}</td>
+            </tr>)}
+          </tbody></table></div>
+        ) : <Empty text={directoryQuery && passengersList.length ? "No passengers match this filter." : "No passengers have booked trips on your routes yet."} />}
+      </section>
       <section id="routes" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">ROUTES & FARES</span><h2>Manage routes</h2></div></div><form className="manage-form" onSubmit={createRoute}><label>Route name<input required value={routeDraft.name} onChange={event => setRouteDraft({ ...routeDraft, name: event.target.value })} /></label><label>Origin<input required value={routeDraft.origin} onChange={event => setRouteDraft({ ...routeDraft, origin: event.target.value })} /></label><label>Destination<input required value={routeDraft.destination} onChange={event => setRouteDraft({ ...routeDraft, destination: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add route</button></form><div className="rows">{resources.routes.map(route => <div className="row route-row" key={route.id}><div><strong>{route.name}</strong><small>{route.origin} → {route.destination}</small><small>{route.stages?.map(stage => `${stage.sequence}. ${stage.name}`).join(" · ") || "Add stages below"}</small></div><i className={route.active ? "on" : "off"}>{route.active ? "Active" : "Inactive"}</i></div>)}</div><div className="form-grid"><form className="manage-form" onSubmit={addStage}><h3>Add route stage</h3><label>Route<select required value={stageDraft.routeId} onChange={event => setStageDraft({ ...stageDraft, routeId: event.target.value })}><option value="">Select route</option>{resources.routes.map(route => <option value={route.id} key={route.id}>{route.name}</option>)}</select></label><label>Stage name<input required value={stageDraft.name} onChange={event => setStageDraft({ ...stageDraft, name: event.target.value })} /></label><label>Sequence<input required type="number" min="1" value={stageDraft.sequence} onChange={event => setStageDraft({ ...stageDraft, sequence: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add stage</button></form><form className="manage-form" onSubmit={addFare}><h3>Set fare</h3><label>Route<select required value={fareDraft.routeId} onChange={event => setFareDraft({ ...fareDraft, routeId: event.target.value, fromStageId: "", toStageId: "" })}><option value="">Select route</option>{resources.routes.map(route => <option value={route.id} key={route.id}>{route.name}</option>)}</select></label><label>Pickup<select required value={fareDraft.fromStageId} onChange={event => setFareDraft({ ...fareDraft, fromStageId: event.target.value })}><option value="">Select pickup</option>{selectedFareRoute?.stages?.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label><label>Destination<select required value={fareDraft.toStageId} onChange={event => setFareDraft({ ...fareDraft, toStageId: event.target.value })}><option value="">Select destination</option>{selectedFareRoute?.stages?.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label><label>Fare (KES)<input required type="number" min="0.01" step="0.01" value={fareDraft.amount} onChange={event => setFareDraft({ ...fareDraft, amount: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Save fare</button></form></div></section>
       <section id="radar" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Fleet GPS radar">
         <div className="card-head"><div><span className="kicker">DRIVER GPS REPORTS</span><h2>Fleet GPS Radar</h2></div><span className="fresh">{radarUpdatedAt ? `Checked ${new Date(radarUpdatedAt).toLocaleTimeString("en-KE")} · polls every 30s` : "GPS status unavailable"}</span></div>
@@ -507,6 +602,33 @@ function App() {
         ) : <Empty text={radarError ? "Fleet GPS data could not be loaded." : "No active trips currently have GPS records for this SACCO."} />}
       </section>
       <section id="trips" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">TRIP SCHEDULE</span><h2>Schedule a trip</h2></div></div><form className="manage-form" onSubmit={createTrip}><label>Route<select required value={tripDraft.routeId} onChange={event => setTripDraft({ ...tripDraft, routeId: event.target.value })}><option value="">Select route</option>{resources.routes.map(route => <option key={route.id} value={route.id}>{route.name}</option>)}</select></label><label>Vehicle<select required value={tripDraft.vehicleId} onChange={event => { const vehicleId = event.target.value; const vehicle = resources.vehicles.find(item => item.id === vehicleId); setTripDraft({ ...tripDraft, vehicleId, driverId: vehicle?.assignments?.[0]?.driverId ?? "" }); }}><option value="">Select vehicle</option>{resources.vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>{vehicle.fleetNumber} · {vehicle.plateNumber}</option>)}</select></label><label>Assigned driver<select required value={tripDraft.driverId} onChange={event => setTripDraft({ ...tripDraft, driverId: event.target.value })}><option value="">Select driver</option>{assignedDrivers.map(assignment => <option key={assignment.driverId} value={assignment.driverId}>{assignment.driver.user.displayName}</option>)}</select></label><label>Departure time<input required type="datetime-local" value={tripDraft.scheduledAt} onChange={event => setTripDraft({ ...tripDraft, scheduledAt: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId || assignedDrivers.length === 0}>Schedule trip</button></form><p className="muted">{assignedDrivers.length === 0 ? "Choose a vehicle with an assigned driver. Driver assignments are managed by your platform administrator." : "Only drivers already assigned to the selected vehicle can be scheduled."}</p></section>
+      <section id="payments" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="M-Pesa payments">
+        <div className="card-head"><div><span className="kicker">M-PESA PAYMENTS</span><h2>Payment transactions</h2></div><label className="global-search" style={{ maxWidth: 240 }}><span aria-hidden="true">⌕</span><input aria-label="Search payments" placeholder="Search reference, passenger…" value={directoryQuery} onChange={event => setDirectoryQuery(event.target.value)} /></label></div>
+        {paymentTotals ? (
+          <section className="stats">
+            <Stat label="Verified collections" value={formatMinor(paymentTotals.verifiedMinor, paymentTotals.currency)} total={null} note={`${paymentTotals.verifiedCount} verified transactions`} />
+            <Stat label="M-Pesa" value={formatMinor(paymentTotals.mpesaMinor, paymentTotals.currency)} total={null} note="Confirmed via Daraja callback" />
+            <Stat label="Cash (walk-in)" value={formatMinor(paymentTotals.cashMinor, paymentTotals.currency)} total={null} note="Counter collections" />
+            <Stat label="Pending" value={paymentTotals.pendingCount} total={null} ratio={paymentTotals.verifiedCount + paymentTotals.pendingCount ? paymentTotals.pendingCount / (paymentTotals.verifiedCount + paymentTotals.pendingCount) : null} note={formatMinor(paymentTotals.pendingMinor, paymentTotals.currency) + " awaiting confirmation"} />
+          </section>
+        ) : <p className="muted">Payment totals are unavailable for this workspace.</p>}
+        <p className="muted">A transaction is only counted verified from the server-confirmed Daraja callback. Failed: {paymentTotals?.failedCount ?? 0} · Refunded: {paymentTotals?.refundedCount ?? 0}. {paymentTotals && paymentTotals.verifiedCount === 0 ? "No verified payments recorded yet — initiate an STK checkout or record a cash walk-in booking." : ""}</p>
+        {visiblePayments.length ? (
+          <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Date</th><th scope="col">Booking</th><th scope="col">Passenger</th><th scope="col">Route</th><th scope="col">Phone</th><th scope="col">Provider</th><th scope="col">M-Pesa receipt</th><th scope="col">Amount</th><th scope="col">Status</th></tr></thead><tbody>
+            {visiblePayments.map(payment => <tr key={payment.id}>
+              <td>{new Date(payment.createdAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</td>
+              <td><code>{payment.bookingReference}</code></td>
+              <td>{payment.passengerName}</td>
+              <td>{payment.routeName || "—"}</td>
+              <td>{payment.phone ?? "—"}</td>
+              <td><span className="badge">{payment.provider.replace(/_/g, " ")}</span></td>
+              <td>{payment.providerRef ? <code>{payment.providerRef}</code> : <span className="muted">Pending</span>}</td>
+              <td><strong>{payment.currency} {(payment.amountMinor / 100).toFixed(2)}</strong></td>
+              <td><span className={`status-pill ${payment.status === "VERIFIED" ? "completed" : payment.status === "PENDING" ? "scheduled" : payment.status === "REFUNDED" ? "medium" : "critical"}`}>{payment.status}</span></td>
+            </tr>)}
+          </tbody></table></div>
+        ) : <Empty text={directoryQuery && paymentRows.length ? "No payments match this search." : "No payment transactions recorded for this SACCO yet."} />}
+      </section>
       {user.role === "SACCO_ADMIN" && <section id="finance" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Financial split ledger">
         <div className="card-head"><div><span className="kicker">FINANCIAL RECONCILIATION</span><h2>SACCO Split Ledger</h2></div></div>
         <div className="stats">
@@ -614,6 +736,57 @@ function App() {
           </div>
         )}
       </section>
+      <section id="notifications" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Notification centre">
+        <div className="card-head"><div><span className="kicker">NOTIFICATION CENTRE</span><h2>Notifications ({notificationsList.length})</h2></div><span className="fresh">{attentionNotifications.length ? `${attentionNotifications.length} needing attention` : "All clear"}</span></div>
+        <p className="muted">A rolling feed assembled from real SACCO events — new registrations, payment outcomes, incidents and operational alerts. Notifications are derived at request time; nothing is simulated.</p>
+        {notificationsList.length ? (
+          <div className="ops-alert-list">{notificationsList.map(note => <div key={note.id} className={`ops-alert ${note.severity === "CRITICAL" ? "critical" : note.severity === "WARNING" ? "warning" : note.severity === "SUCCESS" ? "info" : "info"}`}>
+            <span className={`status-pill ${note.severity === "CRITICAL" ? "critical" : note.severity === "WARNING" ? "medium" : note.severity === "SUCCESS" ? "completed" : "scheduled"}`}>{note.severity}</span>
+            <div><strong>{note.title}</strong><small>{note.detail}</small><small className="muted">{new Date(note.createdAt).toLocaleString("en-KE")}</small></div>
+            {note.actionTarget ? <a href={`#${note.actionTarget}`} onClick={() => setActiveSection(note.actionTarget ?? "overview")}>{note.actionLabel ?? "Open"}</a> : <span className="muted">{note.kind.replace(/_/g, " ")}</span>}
+          </div>)}</div>
+        ) : <Empty text="No notifications in the last seven days." />}
+      </section>
+      <section id="ratings" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Driver ratings">
+        <div className="card-head"><div><span className="kicker">DRIVER RATINGS</span><h2>Passenger feedback ({ratingsData?.overall.count ?? 0})</h2></div>{ratingsData && ratingsData.overall.count > 0 ? <span className="fresh">{ratingsData.overall.average.toFixed(2)} average</span> : null}</div>
+        {ratingsData && ratingsData.overall.count > 0 ? (
+          <>
+            <section className="stats">
+              <Stat label="Average rating" value={`${ratingsData.overall.average.toFixed(2)} ★`} total={null} note={`${ratingsData.overall.count} rated trips`} />
+              {ratingsData.overall.distribution.map(bucket => <Stat key={bucket.stars} label={`${bucket.stars} star${bucket.stars > 1 ? "s" : ""}`} value={bucket.count} total={ratingsData.overall.count} ratio={ratingsData.overall.count ? bucket.count / ratingsData.overall.count : null} note={`${bucket.stars}★ received`} />)}
+            </section>
+            {ratingsData.drivers && ratingsData.drivers.length ? (
+              <div className="table-scroll" style={{ marginTop: "1.25rem" }}><table className="data-table"><thead><tr><th scope="col">Driver</th><th scope="col">Average</th><th scope="col">Ratings</th><th scope="col">Distribution</th></tr></thead><tbody>
+                {ratingsData.drivers.map(summary => <tr key={summary.driverId}>
+                  <td><strong>{driversList.find(d => d.id === summary.driverId)?.displayName ?? ratingsData.items.find(i => i.driverId === summary.driverId)?.driverName ?? summary.driverId}</strong></td>
+                  <td><span className="status-pill completed">{summary.average.toFixed(2)} ★</span></td>
+                  <td>{summary.count}</td>
+                  <td>{summary.distribution.map(b => `${b.stars}★:${b.count}`).join("  ·  ")}</td>
+                </tr>)}
+              </tbody></table></div>
+            ) : null}
+            <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">RECENT FEEDBACK</span><h2>Latest ratings</h2></div></div>
+            <div className="ops-alert-list">{ratingsData.items.map(rating => <div className="ops-alert info" key={rating.id}>
+              <span className="status-pill completed">{rating.stars}★</span>
+              <div><strong>{rating.driverName}</strong><small>{rating.comment || "No comment left."}</small><small className="muted">{rating.routeName ? `${rating.routeName} · ` : ""}{new Date(rating.createdAt).toLocaleString("en-KE")} · by {rating.passengerName}</small></div>
+            </div>)}</div>
+          </>
+        ) : <Empty text={ratingsData ? "No passengers have rated a driver yet. Ratings appear after a completed, confirmed trip." : "Driver ratings are unavailable for this workspace."} />}
+      </section>
+      <section id="reports" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Reports and analytics">
+        <div className="card-head"><div><span className="kicker">REPORTS & ANALYTICS</span><h2>Revenue & performance</h2></div></div>
+        {analytics ? (
+          <>
+            <div className="card-head"><div><span className="kicker">DAILY REVENUE (KES)</span><h2>{analytics.daily.length} active days</h2></div></div>
+            {analytics.daily.length ? <BarChart rows={analytics.daily.map(day => ({ label: day.date.slice(5), valueMinor: day.revenueMinor }))} currency={analytics.summary.revenue.currency} /> : <Empty text="No daily revenue inside this reporting window." />}
+            <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">SEATS SOLD PER ROUTE</span><h2>Route contribution</h2></div></div>
+            {analytics.byRoute.length ? <BarChart rows={analytics.byRoute.map(route => ({ label: route.routeName, valueMinor: route.revenueMinor }))} currency={analytics.summary.revenue.currency} /> : <Empty text="No route data in this window." />}
+            <div className="inline-actions export-actions" style={{ marginTop: "1.5rem" }}>
+              {(["summary", "routes", "daily", "alerts"] as OperationsExportDataset[]).map(dataset => <button type="button" className="action-button small" key={dataset} disabled={exportingDataset !== null} onClick={() => void exportOperations(dataset)}>{exportingDataset === dataset ? "Exporting…" : `Export ${dataset} CSV`}</button>)}
+            </div>
+          </>
+        ) : <p className="muted">Reports, charts and CSV exports are available to SACCO admins. Daily KPIs are computed by the backend from recorded trips and payments.</p>}
+      </section>
       <section id="trip-roster" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Scheduled trips">
         <div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Scheduled trips</h2></div><span className="count">{visibleTrips.length}</span></div>
         {visibleTrips.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Departure</th><th scope="col">Route</th><th scope="col">Vehicle</th><th scope="col">Driver</th><th scope="col">Status</th><th scope="col">Manifest</th></tr></thead><tbody>{visibleTrips.map(trip => <tr key={trip.id}><td>{new Date(trip.scheduledAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</td><td>{resources.routes.find(route => route.id === trip.routeId)?.name ?? trip.routeId}</td><td>{resources.vehicles.find(vehicle => vehicle.id === trip.vehicleId)?.plateNumber ?? trip.vehicleId}</td><td>{resources.vehicles.flatMap(vehicle => vehicle.assignments ?? []).find(assignment => assignment.driverId === trip.driverId)?.driver.user.displayName ?? trip.driverId}</td><td><span className={`status-pill ${trip.status.toLowerCase()}`}>{trip.status.replace("_", " ")}</span></td><td><button type="button" className="action-button small" onClick={() => void viewManifest(trip.id)} disabled={manifestLoading}>Manifest</button></td></tr>)}</tbody></table></div> : <Empty text={query ? "No trips match this search." : "No trips have been scheduled."} />}
@@ -684,6 +857,16 @@ function Stat({ label, value, total, ratio, note }: { label: string; value: numb
   return <article className="stat"><span>{label}</span><strong>{value}</strong><small>{note ?? (total === null ? "Across registered fleet" : `${total} registered`)}</small>{railWidth !== null && <div className="stat-rail" aria-hidden="true"><i style={{ width: `${railWidth}%` }} /></div>}</article>;
 }
 function Empty({ text }: { text: string }) { return <div className="empty">{text}</div>; }
+function BarChart({ rows, currency }: { rows: Array<{ label: string; valueMinor: number }>; currency: string | null }) {
+  const max = Math.max(1, ...rows.map(row => row.valueMinor));
+  return <div className="bar-chart" role="img" aria-label="Revenue chart">
+    {rows.map((row, index) => <div className="bar-row" key={`${row.label}-${index}`}>
+      <span className="bar-label">{row.label}</span>
+      <div className="bar-track"><i style={{ width: `${Math.max(2, Math.round((row.valueMinor / max) * 100))}%` }} /></div>
+      <span className="bar-value">{formatMinor(row.valueMinor, currency)}</span>
+    </div>)}
+  </div>;
+}
 function formatMinor(amountMinor: number, currency: string | null) {
   const formatted = (amountMinor / 100).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (currency) return `${currency} ${formatted}`;

@@ -4,8 +4,9 @@ import { env } from "../../config/env.js";
 import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { routeParam, validate } from "../../http/validation.js";
-import { authenticate, type AuthenticatedRequest } from "../auth/middleware.js";
-import { initiateStkPush, isMpesaConfigured, normalizePhone } from "./provider.js";
+import { authenticate, requireRoles, type AuthenticatedRequest } from "../auth/middleware.js";
+import { initiateStkPush, isMpesaConfigured, normalizePhone, probeMpesaCredentials } from "./provider.js";
+import { paymentsReadiness } from "./readiness.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
 import { buildTicketSms, sendSms } from "../notifications/sms.js";
 import { recordPaymentSplitLedger } from "../finance/ledger.js";
@@ -507,6 +508,35 @@ mpesaCallbackRouter.post("/c2b/confirmation", async (req, res, next) => {
     }
 
     res.json({ ResultCode: 0, ResultDesc: "Accepted" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Platform-owner view of the M-Pesa integration. Reports only which credential slots are populated
+// and whether callbacks are HTTPS (never a secret value), plus an explicit no-money OAuth self-check.
+export const paymentsAdminRouter: Router = Router();
+
+paymentsAdminRouter.get("/integration", authenticate, requireRoles("CREATOR"), async (_req: AuthenticatedRequest, res, next) => {
+  try {
+    res.json({ data: paymentsReadiness() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+paymentsAdminRouter.post("/integration/probe", authenticate, requireRoles("CREATOR"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    if (!req.auth) throw new HttpError(401, "Authentication required", "AUTH_REQUIRED");
+    const result = await probeMpesaCredentials();
+    await recordAudit({
+      actorId: req.auth.userId,
+      action: "MPESA_CREDENTIAL_PROBE",
+      entity: "Integration",
+      entityId: "mpesa-daraja",
+      metadata: { environment: result.environment, configured: result.configured, ok: result.ok }
+    });
+    res.json({ data: result });
   } catch (error) {
     next(error);
   }

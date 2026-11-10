@@ -1,6 +1,7 @@
 import { UserRole, PrismaClient } from "@prisma/client";
 import { env } from "../config/env.js";
 import { prisma } from "./prisma.js";
+import { withFieldSecurity } from "../security/fieldSecurity.js";
 
 if (!process.env.DATABASE_URL) {
   // Root .env may not be auto-loaded when the seed runs via pnpm --filter.
@@ -21,8 +22,9 @@ if (!process.env.DATABASE_URL) {
   }
 }
 
-const seedClient = process.env.DATABASE_URL ? new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL } } }) : prisma;
+const seedClient = process.env.DATABASE_URL ? withFieldSecurity(new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL } } })) : prisma;
 import { hashPassword } from "../modules/auth/passwords.js";
+import { blindIndexPhone } from "../security/fieldCrypto.js";
 
 const demoAccounts = [
   { phone: "+254700000001", displayName: "Matatu Platform Creator", role: UserRole.CREATOR },
@@ -40,7 +42,7 @@ async function seed() {
   const users = await Promise.all(demoAccounts.map(async ({ phone, displayName, role }) => {
     const passwordHash = await hashPassword(password);
     return seedClient.user.upsert({
-      where: { phone },
+      where: { phoneHash: blindIndexPhone(phone) },
       create: { phone, displayName, role, passwordHash },
       update: { displayName, role, passwordHash }
     });
@@ -50,8 +52,16 @@ async function seed() {
 
   const sacco = await seedClient.sacco.upsert({
     where: { registration: "MATATU-LOCAL-001" },
-    create: { id: "local-demo-sacco", name: "Matatu Local Demo SACCO", registration: "MATATU-LOCAL-001" },
-    update: { name: "Matatu Local Demo SACCO", active: true }
+    create: { id: "local-demo-sacco", name: "Matatu Local Demo SACCO", registration: "MATATU-LOCAL-001", plan: "PREMIUM" },
+    update: { name: "Matatu Local Demo SACCO", active: true, plan: "PREMIUM" }
+  });
+
+  // Second tenant on the free tier so the Creator portfolio demonstrates plan variety and that
+  // oversight covers every business regardless of subscription. No staff memberships attached.
+  await seedClient.sacco.upsert({
+    where: { registration: "MATATU-LOCAL-002" },
+    create: { id: "local-demo-sacco-basic", name: "Rift Valley Matatu SACCO", registration: "MATATU-LOCAL-002", plan: "BASIC" },
+    update: { name: "Rift Valley Matatu SACCO", active: true, plan: "BASIC" }
   });
 
   await seedClient.membership.upsert({
@@ -160,6 +170,92 @@ async function seed() {
       }
     });
   }
+
+  // A completed service with a confirmed passenger booking so the ratings
+  // subsystem has real data to read; the rating itself is upserted on booking.
+  const completedTrip = await seedClient.trip.upsert({
+    where: { id: "local-demo-completed-trip" },
+    create: {
+      id: "local-demo-completed-trip",
+      saccoId: sacco.id,
+      routeId: route.id,
+      vehicleId: vehicle.id,
+      driverId: driver.id,
+      status: "COMPLETED",
+      scheduledAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
+      startedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 + 5 * 60 * 1000),
+      completedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 + 75 * 60 * 1000)
+    },
+    update: { status: "COMPLETED" }
+  });
+
+  const ratedBooking = await seedClient.booking.upsert({
+    where: { reference: "MATATU-LOCAL-RATED-001" },
+    create: {
+      reference: "MATATU-LOCAL-RATED-001",
+      passengerId: passenger.id,
+      tripId: completedTrip.id,
+      seats: 1,
+      idempotencyKey: "local-demo-rated-booking",
+      fromStageId: fromStage.id,
+      toStageId: toStage.id,
+      fareAmountMinor: 15000,
+      currency: "KES",
+      status: "CONFIRMED",
+      confirmedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+    },
+    update: { status: "CONFIRMED", tripId: completedTrip.id, passengerId: passenger.id }
+  });
+
+  await seedClient.driverRating.upsert({
+    where: { bookingId: ratedBooking.id },
+    create: {
+      saccoId: sacco.id,
+      driverId: driver.id,
+      tripId: completedTrip.id,
+      bookingId: ratedBooking.id,
+      passengerId: passenger.id,
+      stars: 5,
+      comment: "Safe, courteous and on time. Karibu!"
+    },
+    update: { stars: 5, comment: "Safe, courteous and on time. Karibu!" }
+  });
+
+  // A second completed service with an unrated confirmed booking so the
+  // passenger app exposes the live rating form and the submit path is testable.
+  const unratedTrip = await seedClient.trip.upsert({
+    where: { id: "local-demo-completed-trip-2" },
+    create: {
+      id: "local-demo-completed-trip-2",
+      saccoId: sacco.id,
+      routeId: route.id,
+      vehicleId: vehicle.id,
+      driverId: driver.id,
+      status: "COMPLETED",
+      scheduledAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+      startedAt: new Date(Date.now() - 24 * 60 * 60 * 1000 + 5 * 60 * 1000),
+      completedAt: new Date(Date.now() - 24 * 60 * 60 * 1000 + 70 * 60 * 1000)
+    },
+    update: { status: "COMPLETED" }
+  });
+
+  await seedClient.booking.upsert({
+    where: { reference: "MATATU-LOCAL-UNRATED-001" },
+    create: {
+      reference: "MATATU-LOCAL-UNRATED-001",
+      passengerId: passenger.id,
+      tripId: unratedTrip.id,
+      seats: 1,
+      idempotencyKey: "local-demo-unrated-booking",
+      fromStageId: fromStage.id,
+      toStageId: toStage.id,
+      fareAmountMinor: 15000,
+      currency: "KES",
+      status: "CONFIRMED",
+      confirmedAt: new Date(Date.now() - 24 * 60 * 60 * 1000)
+    },
+    update: { status: "CONFIRMED", tripId: unratedTrip.id, passengerId: passenger.id }
+  });
 
   console.log(`Seeded demo SACCO ${sacco.id} and ${demoAccounts.length} local accounts.`);
   for (const account of demoAccounts) console.log(`${account.role}: ${account.phone}`);

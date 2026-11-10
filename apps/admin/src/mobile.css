@@ -1,0 +1,26 @@
+/* Phone-friendliness layer — imported after depth.css so it wins on narrow screens.
+   The admin shell already collapses to a hamburger menu and wraps tables in a
+   horizontally-scrolling .table-scroll; this layer keeps those columns readable. */
+
+@media (max-width: 480px) {
+  /* Inputs below 16px make iOS Safari zoom the whole page on focus. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 540px) {
+  /* Give wide tables a readable floor so they swipe sideways instead of crushing. */
+  .data-table {
+    min-width: 620px;
+  }
+
+  .action-button,
+  .primary,
+  .manage-form button,
+  .workspace-select button {
+    min-height: 44px;
+  }
+}

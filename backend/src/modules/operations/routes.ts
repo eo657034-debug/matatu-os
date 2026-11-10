@@ -4,6 +4,7 @@ import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { routeParam } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
+import { requireSaccoFeature } from "../auth/entitlements.js";
 import { deriveOperationsAlerts } from "./alerts.js";
 import { aggregateOperationsAnalytics, alertsToCsv, analyticsToCsv, resolveAnalyticsRange } from "./analytics.js";
 import type { OperationsRange } from "@matatu/shared-types";
@@ -137,6 +138,96 @@ operationsRouter.get("/alerts", authenticate, requireSaccoMembership, requireRol
   }
 });
 
+operationsRouter.get("/notifications", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    const [incidents, failedPayments, alerts, newDrivers, newPassengers] = await Promise.all([
+      prisma.incidentReport.findMany({
+        where: { saccoId, createdAt: { gte: since } },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: { id: true, category: true, severity: true, status: true, description: true, createdAt: true }
+      }),
+      prisma.payment.findMany({
+        where: { status: "FAILED", booking: { trip: { saccoId } }, createdAt: { gte: since } },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: { id: true, providerRef: true, phone: true, amountMinor: true, currency: true, createdAt: true, booking: { select: { reference: true } } }
+      }),
+      loadAlerts(saccoId),
+      prisma.user.count({ where: { role: "DRIVER", createdAt: { gte: since }, memberships: { some: { saccoId } } } }),
+      prisma.user.count({ where: { role: "PASSENGER", createdAt: { gte: since }, bookings: { some: { trip: { saccoId } } } } })
+    ]);
+
+    type Note = { id: string; kind: string; severity: "INFO" | "SUCCESS" | "WARNING" | "CRITICAL"; title: string; detail: string; createdAt: string; actionTarget: string | null; actionLabel: string | null };
+    const items: Note[] = [];
+
+    if (newDrivers > 0) items.push({ id: `drivers-${saccoId}`, kind: "DRIVER_REGISTERED", severity: "INFO", title: `${newDrivers} new driver${newDrivers === 1 ? "" : "s"} registered`, detail: "Review and assign vehicles and routes.", createdAt: since.toISOString(), actionTarget: "drivers", actionLabel: "Review drivers" });
+    if (newPassengers > 0) items.push({ id: `passengers-${saccoId}`, kind: "PASSENGER_REGISTERED", severity: "INFO", title: `${newPassengers} new passenger${newPassengers === 1 ? "" : "s"} joined`, detail: "Passengers have booked their first trips on your routes.", createdAt: since.toISOString(), actionTarget: "passengers", actionLabel: "View passengers" });
+
+    for (const incident of incidents) {
+      const resolved = incident.status === "RESOLVED" || incident.status === "DISMISSED";
+      items.push({
+        id: `incident-${incident.id}`,
+        kind: resolved ? "INCIDENT_RESOLVED" : "INCIDENT_REPORTED",
+        severity: resolved ? "SUCCESS" : incident.severity === "CRITICAL" || incident.severity === "HIGH" ? "CRITICAL" : "WARNING",
+        title: resolved ? `Incident resolved · ${incident.category.replace(/_/g, " ")}` : `Incident reported · ${incident.category.replace(/_/g, " ")}`,
+        detail: incident.description,
+        createdAt: incident.createdAt.toISOString(),
+        actionTarget: "incidents",
+        actionLabel: "Open incidents"
+      });
+    }
+
+    for (const payment of failedPayments) {
+      items.push({
+        id: `payment-${payment.id}`,
+        kind: "PAYMENT_FAILED",
+        severity: "WARNING",
+        title: "M-Pesa payment failed",
+        detail: `Booking ${payment.booking.reference} · ${payment.phone ?? "no phone"} · ${payment.currency} ${(payment.amountMinor / 100).toFixed(2)}`,
+        createdAt: payment.createdAt.toISOString(),
+        actionTarget: "payments",
+        actionLabel: "Investigate"
+      });
+    }
+
+    for (const alert of alerts.alerts) {
+      const kindByCode: Record<string, string> = {
+        STALE_GPS: "TRIP_STALE_GPS",
+        TRIP_NOT_STARTED: "TRIP_NOT_STARTED",
+        TRIP_LONG_RUNNING: "TRIP_LONG_RUNNING",
+        UNRESOLVED_INCIDENT: "INCIDENT_REPORTED",
+        PAYOUT_RECONCILIATION: "PAYOUT_RECONCILIATION",
+        UNMATCHED_PAYMENT: "UNMATCHED_PAYMENT",
+        ROUTE_WITHOUT_FARE: "ROUTE_WITHOUT_FARE",
+        VEHICLE_WITHOUT_DRIVER: "VEHICLE_OFFLINE"
+      };
+      items.push({
+        id: `alert-${alert.id}`,
+        kind: kindByCode[alert.code] ?? "TRIP_STALE_GPS",
+        severity: alert.severity === "CRITICAL" ? "CRITICAL" : alert.severity === "WARNING" ? "WARNING" : "INFO",
+        title: alert.title,
+        detail: alert.detail,
+        createdAt: alert.createdAt,
+        actionTarget: alert.actionTarget,
+        actionLabel: alert.actionLabel
+      });
+    }
+
+    items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const trimmed = items.slice(0, 50);
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ data: { generatedAt: new Date().toISOString(), total: trimmed.length, items: trimmed } });
+  } catch (error) {
+    next(error);
+  }
+});
+
 operationsRouter.get("/refunds", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
@@ -191,7 +282,7 @@ operationsRouter.get("/refunds", authenticate, requireSaccoMembership, requireRo
   }
 });
 
-operationsRouter.get("/analytics", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN"), async (req: AuthenticatedRequest, res, next) => {
+operationsRouter.get("/analytics", authenticate, requireSaccoMembership, requireSaccoFeature("analytics_exports"), requireRoles("CREATOR", "SACCO_ADMIN"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");
@@ -210,7 +301,7 @@ operationsRouter.get("/analytics", authenticate, requireSaccoMembership, require
   }
 });
 
-operationsRouter.get("/analytics/export", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN"), async (req: AuthenticatedRequest, res, next) => {
+operationsRouter.get("/analytics/export", authenticate, requireSaccoMembership, requireSaccoFeature("analytics_exports"), requireRoles("CREATOR", "SACCO_ADMIN"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");

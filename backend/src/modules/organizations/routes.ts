@@ -1,9 +1,93 @@
 import { Router } from "express";
 import { prisma } from "../../db/prisma.js";
+import { HttpError } from "../../http/errors.js";
 import { routeParam } from "../../http/validation.js";
-import { authenticate, requireSaccoMembership } from "../auth/middleware.js";
+import { authenticate, requireRoles, requireSaccoMembership, type AuthenticatedRequest } from "../auth/middleware.js";
+import { requireSaccoFeature } from "../auth/entitlements.js";
 
 export const organizationsRouter: Router = Router();
+
+// Platform-owner console: CREATOR only. Aggregates one authoritative row per SACCO from
+// existing tables (no new fields). Revenue stays a per-tenant aggregate because Payment has
+// no saccoId (it links via booking -> trip); every other KPI is a single grouped query.
+organizationsRouter.get("/", authenticate, requireRoles("CREATOR"), async (_req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccos = await prisma.sacco.findMany({
+      select: { id: true, name: true, registration: true, active: true, plan: true, createdAt: true },
+      orderBy: { name: "asc" }
+    });
+
+    const [vehicleGroups, routeGroups, tripGroups, liveTripGroups, ratingGroups] = await Promise.all([
+      prisma.vehicle.groupBy({ by: ["saccoId"], where: { active: true }, _count: { _all: true } }),
+      prisma.route.groupBy({ by: ["saccoId"], where: { active: true }, _count: { _all: true } }),
+      prisma.trip.groupBy({ by: ["saccoId"], _count: { _all: true } }),
+      prisma.trip.groupBy({ by: ["saccoId"], where: { status: { in: ["BOARDING", "IN_TRANSIT"] } }, _count: { _all: true } }),
+      prisma.driverRating.groupBy({ by: ["saccoId"], _avg: { stars: true }, _count: { _all: true } })
+    ]);
+
+    const countBy = (rows: Array<{ saccoId: string; _count: { _all: number } }>) => {
+      const map = new Map<string, number>();
+      for (const row of rows) map.set(row.saccoId, row._count._all);
+      return map;
+    };
+    const vehiclesMap = countBy(vehicleGroups);
+    const routesMap = countBy(routeGroups);
+    const tripsMap = countBy(tripGroups);
+    const liveTripsMap = countBy(liveTripGroups);
+    const qualityMap = new Map<string, { averageStars: number; ratingCount: number }>();
+    for (const row of ratingGroups) qualityMap.set(row.saccoId, { averageStars: row._avg.stars ?? 0, ratingCount: row._count._all });
+
+    const revenueRows = await Promise.all(
+      saccos.map(async (sacco) => {
+        const aggregate = await prisma.payment.aggregate({
+          where: { status: "VERIFIED", booking: { trip: { saccoId: sacco.id } } },
+          _sum: { amountMinor: true },
+          _count: { id: true }
+        });
+        return { saccoId: sacco.id, verifiedMinor: aggregate._sum.amountMinor ?? 0, verifiedTransactions: aggregate._count.id };
+      })
+    );
+    const revenueMap = new Map(revenueRows.map((row) => [row.saccoId, row]));
+
+    const items = saccos.map((sacco) => {
+      const quality = qualityMap.get(sacco.id);
+      const revenue = revenueMap.get(sacco.id);
+      return {
+        id: sacco.id,
+        name: sacco.name,
+        registration: sacco.registration,
+        active: sacco.active,
+        plan: sacco.plan,
+        createdAt: sacco.createdAt.toISOString(),
+        counts: {
+          activeVehicles: vehiclesMap.get(sacco.id) ?? 0,
+          activeRoutes: routesMap.get(sacco.id) ?? 0,
+          totalTrips: tripsMap.get(sacco.id) ?? 0,
+          liveTrips: liveTripsMap.get(sacco.id) ?? 0
+        },
+        quality: { averageStars: quality?.averageStars ?? null, ratingCount: quality?.ratingCount ?? 0 },
+        revenue: { verifiedMinor: revenue?.verifiedMinor ?? 0, verifiedTransactions: revenue?.verifiedTransactions ?? 0, currency: "KES" }
+      };
+    });
+
+    const totals = items.reduce(
+      (acc, item) => ({
+        saccos: acc.saccos + 1,
+        activeSaccos: acc.activeSaccos + (item.active ? 1 : 0),
+        activeVehicles: acc.activeVehicles + item.counts.activeVehicles,
+        activeRoutes: acc.activeRoutes + item.counts.activeRoutes,
+        liveTrips: acc.liveTrips + item.counts.liveTrips,
+        verifiedRevenueMinor: acc.verifiedRevenueMinor + item.revenue.verifiedMinor
+      }),
+      { saccos: 0, activeSaccos: 0, activeVehicles: 0, activeRoutes: 0, liveTrips: 0, verifiedRevenueMinor: 0 }
+    );
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ data: { generatedAt: new Date().toISOString(), currency: "KES", totals, saccos: items } });
+  } catch (error) {
+    next(error);
+  }
+});
 
 organizationsRouter.get("/:saccoId/summary", authenticate, requireSaccoMembership, async (req, res, next) => {
   try {
@@ -16,7 +100,7 @@ organizationsRouter.get("/:saccoId/summary", authenticate, requireSaccoMembershi
     const [sacco, vehiclesCount, routesCount, tripsCount, payments] = await Promise.all([
       prisma.sacco.findUnique({
         where: { id: saccoId },
-        select: { id: true, name: true, registration: true, active: true, createdAt: true }
+        select: { id: true, name: true, registration: true, active: true, plan: true, createdAt: true }
       }),
       prisma.vehicle.count({ where: { saccoId, active: true } }),
       prisma.route.count({ where: { saccoId, active: true } }),
@@ -65,13 +149,134 @@ organizationsRouter.get("/:saccoId", authenticate, requireSaccoMembership, async
     }
     const sacco = await prisma.sacco.findUnique({
       where: { id: saccoId },
-      select: { id: true, name: true, registration: true, active: true, createdAt: true }
+      select: { id: true, name: true, registration: true, active: true, plan: true, createdAt: true }
     });
     if (!sacco) {
       res.status(404).json({ error: { code: "SACCO_NOT_FOUND", message: "SACCO not found" } });
       return;
     }
     res.json({ data: sacco });
+  } catch (error) {
+    next(error);
+  }
+});
+
+organizationsRouter.get("/:saccoId/passengers", authenticate, requireSaccoMembership, requireSaccoFeature("incidents_crm"), requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");
+
+    const rows = await prisma.booking.findMany({
+      where: { trip: { saccoId }, passenger: { role: "PASSENGER" } },
+      orderBy: { createdAt: "desc" },
+      take: 2000,
+      select: {
+        status: true,
+        fareAmountMinor: true,
+        currency: true,
+        tripId: true,
+        passenger: { select: { id: true, displayName: true, phone: true, createdAt: true } },
+        trip: { select: { status: true, scheduledAt: true } },
+        payments: { where: { status: "VERIFIED" }, select: { amountMinor: true } }
+      }
+    });
+
+    type Bucket = { id: string; displayName: string; phone: string; registeredAt: Date; tripIds: Set<string>; completedTripIds: Set<string>; activeBookings: number; paidMinor: number; currency: string; lastTripAt: Date | null };
+    const buckets = new Map<string, Bucket>();
+    for (const row of rows) {
+      const p = row.passenger;
+      const bucket = buckets.get(p.id) ?? {
+        id: p.id, displayName: p.displayName, phone: p.phone, registeredAt: p.createdAt,
+        tripIds: new Set<string>(), completedTripIds: new Set<string>(), activeBookings: 0, paidMinor: 0, currency: "KES", lastTripAt: null as Date | null
+      };
+      bucket.tripIds.add(row.tripId);
+      if (row.trip.status === "COMPLETED") bucket.completedTripIds.add(row.tripId);
+      if (row.status === "HELD" || row.status === "CONFIRMED") bucket.activeBookings += 1;
+      const verifiedMinor = row.payments[0]?.amountMinor ?? 0;
+      bucket.paidMinor += verifiedMinor;
+      if (verifiedMinor > 0 && row.currency) bucket.currency = row.currency;
+      const scheduledAt = row.trip.scheduledAt;
+      if (!bucket.lastTripAt || scheduledAt > bucket.lastTripAt) bucket.lastTripAt = scheduledAt;
+      buckets.set(p.id, bucket);
+    }
+
+    const passengers = [...buckets.values()]
+      .map((bucket) => ({
+        id: bucket.id,
+        displayName: bucket.displayName,
+        phone: bucket.phone,
+        registeredAt: bucket.registeredAt.toISOString(),
+        totalTrips: bucket.tripIds.size,
+        completedTrips: bucket.completedTripIds.size,
+        activeBookings: bucket.activeBookings,
+        totalPaidMinor: bucket.paidMinor,
+        currency: bucket.currency,
+        lastTripAt: bucket.lastTripAt ? bucket.lastTripAt.toISOString() : null
+      }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ data: { generatedAt: new Date().toISOString(), total: passengers.length, passengers } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+organizationsRouter.get("/:saccoId/drivers", authenticate, requireSaccoMembership, requireSaccoFeature("incidents_crm"), requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");
+
+    const drivers = await prisma.driver.findMany({
+      where: { user: { memberships: { some: { saccoId } } } },
+      orderBy: { user: { displayName: "asc" } },
+      select: {
+        id: true,
+        licenseNo: true,
+        verifiedAt: true,
+        user: { select: { id: true, displayName: true, phone: true, memberships: { where: { saccoId }, select: { status: true } } } },
+        assignments: {
+          select: {
+            vehicle: {
+              select: {
+                id: true,
+                fleetNumber: true,
+                plateNumber: true,
+                trips: { where: { saccoId, status: { in: ["SCHEDULED", "BOARDING", "IN_TRANSIT"] } }, orderBy: { scheduledAt: "desc" }, take: 5, select: { route: { select: { name: true } } } }
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const rows = drivers.map((driver) => {
+      const assignedVehicles = driver.assignments.map((assignment) => ({
+        id: assignment.vehicle.id,
+        fleetNumber: assignment.vehicle.fleetNumber,
+        plateNumber: assignment.vehicle.plateNumber
+      }));
+      const routeNames = new Set<string>();
+      for (const assignment of driver.assignments) {
+        for (const trip of assignment.vehicle.trips) {
+          if (trip.route?.name) routeNames.add(trip.route.name);
+        }
+      }
+      return {
+        id: driver.id,
+        userId: driver.user.id,
+        displayName: driver.user.displayName,
+        phone: driver.user.phone,
+        licenseNo: driver.licenseNo,
+        verifiedAt: driver.verifiedAt ? driver.verifiedAt.toISOString() : null,
+        membershipStatus: (driver.user.memberships[0]?.status ?? "INVITED") as "INVITED" | "ACTIVE" | "SUSPENDED" | "REMOVED",
+        assignedVehicles,
+        assignedRoutes: [...routeNames]
+      };
+    });
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ data: { generatedAt: new Date().toISOString(), total: rows.length, drivers: rows } });
   } catch (error) {
     next(error);
   }

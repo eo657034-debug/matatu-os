@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { BoardingVerification, TripManifest, TripStatus, TripSummary, UserSummary } from "@matatu/shared-types";
+import type { BoardingVerification, RatingsResponse, TripManifest, TripStatus, TripSummary, UserSummary } from "@matatu/shared-types";
 import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type QueuedBreadcrumb } from "./offlineQueue.js";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
@@ -28,6 +28,9 @@ function App() {
   const [boardingBusy, setBoardingBusy] = useState(false);
   const [boardingError, setBoardingError] = useState<string | null>(null);
   const [boardingResult, setBoardingResult] = useState<BoardingVerification | null>(null);
+  const [ratings, setRatings] = useState<RatingsResponse | null>(null);
+  const [ratingsVersion, setRatingsVersion] = useState(0);
+  const [ratingsLoading, setRatingsLoading] = useState(false);
   const flushing = useRef(false);
   const activeContext = useRef<{ tripId: string; saccoId: string } | null>(null);
   useEffect(() => {
@@ -49,6 +52,16 @@ function App() {
   }, [user, active?.id, saccoId, manifestVersion]);
   useEffect(() => { setBoardingResult(null); setBoardingError(null); setBoardingCode(""); setBoardingSeats(""); }, [active?.id]);
   useEffect(() => {
+    if (!user || !saccoId) { setRatings(null); return; }
+    let cancelled = false;
+    setRatingsLoading(true);
+    api.myDriverRatings(saccoId)
+      .then(result => { if (!cancelled) setRatings(result); })
+      .catch(() => { if (!cancelled) setRatings(null); })
+      .finally(() => { if (!cancelled) setRatingsLoading(false); });
+    return () => { cancelled = true; };
+  }, [user, saccoId, ratingsVersion]);
+  useEffect(() => {
     const flushCurrent = () => { const context = activeContext.current; if (context) void flushTripQueue(context.tripId, context.saccoId); };
     window.addEventListener("online", flushCurrent);
     const interval = window.setInterval(flushCurrent, 30_000);
@@ -57,7 +70,7 @@ function App() {
   useEffect(() => { const token = sessionStorage.getItem("matatu_driver_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (profile.role !== "DRIVER") { signOut(); setError("Use a driver account to access this app."); return; } setUser(profile); const id = import.meta.env.VITE_SACCO_ID ?? profile.memberships.find(m => m.status === "ACTIVE")?.saccoId; if (id) { setSaccoId(id); void loadTrips(id); } }).catch(signOut); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
   async function loadTrips(id: string) { setLoading(true); setError(null); try { const result = await api.trips(id); setTrips(result); const selected = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.id === active?.id) ?? result[0] ?? null; setActive(selected); for (const trip of result) { if (trip.status === "IN_TRANSIT") void flushTripQueue(trip.id, id); else void purgeTripQueue(trip.id); } if (selected?.status === "IN_TRANSIT") { startGps(selected, id); setQueuedCount(await countQueued(selected.id)); } else if (watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setQueuedCount(0); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to load assigned trips"); } finally { setLoading(false); } }
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (result.user.role !== "DRIVER") throw new Error("Use a driver account to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_driver_token", result.accessToken); const profile = await api.me(); setUser(profile); const id = import.meta.env.VITE_SACCO_ID ?? profile.memberships.find(m => m.status === "ACTIVE")?.saccoId; if (!id) throw new Error("No active SACCO membership is assigned to this driver"); setSaccoId(id); await loadTrips(id); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); }
+  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); setRatings(null); setRatingsLoading(false); }
   async function changeStatus(next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") {
     if (!active) return;
     setLoading(true); setError(null);
@@ -213,6 +226,14 @@ function App() {
           <section className="driver-panel roster-panel">
             <div className="section-head list-head"><div><span className="kicker">ROSTER</span><h2>Assigned trips</h2></div><span className="badge">{trips.length}</span></div>
             {trips.length ? <div className="trip-list">{trips.map(trip => <button className={`trip-row ${active?.id === trip.id ? "chosen" : ""}`} key={trip.id} onClick={() => setActive(trip)}><span className="time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.status.replace("_", " ")}</strong><small>Vehicle {trip.vehicleId.slice(0, 8)}</small></span><span>›</span></button>)}</div> : <div className="empty">{loading ? "Loading trip roster…" : "Your assigned trip list will appear here."}</div>}
+          </section>
+          <section className="driver-panel ratings-panel">
+            <div className="section-head list-head"><div><span className="kicker">PASSENGER FEEDBACK</span><h2>Your ratings</h2></div><button className="refresh" aria-label="Refresh your ratings" onClick={() => setRatingsVersion(value => value + 1)} disabled={ratingsLoading}>↻</button></div>
+            {ratings ? ratings.overall.count ? <>
+              <div className="rating-score"><strong>{ratings.overall.average.toFixed(2)}</strong><span className="rating-stars" aria-label={`${ratings.overall.average.toFixed(1)} out of 5 stars`}>{"★".repeat(Math.round(ratings.overall.average))}{"☆".repeat(5 - Math.round(ratings.overall.average))}</span><small>{ratings.overall.count} rating{ratings.overall.count === 1 ? "" : "s"} from passengers</small></div>
+              <ul className="rating-distribution">{[...ratings.overall.distribution].reverse().map(row => { const max = Math.max(...ratings.overall.distribution.map(d => d.count), 1); return <li key={row.stars}><span className="rating-star-label">{row.stars}★</span><span className="rating-bar"><i style={{ width: `${(row.count / max) * 100}%` }} /></span><span className="rating-count">{row.count}</span></li>; })}</ul>
+              <ul className="rating-list">{ratings.items.map(item => <li key={item.id}><div className="rating-item-head"><span className="rating-stars" aria-label={`${item.stars} out of 5 stars`}>{"★".repeat(item.stars)}{"☆".repeat(5 - item.stars)}</span><small>{item.routeName ?? "Trip"} · {new Date(item.createdAt).toLocaleDateString("en-KE", { day: "2-digit", month: "short" })}</small></div>{item.comment ? <p>{item.comment}</p> : <p className="muted">No written feedback.</p>}</li>)}</ul>
+            </> : <div className="empty">Passengers can rate you once a trip is completed. You have no ratings yet.</div> : <div className="empty">{ratingsLoading ? "Loading your ratings…" : "Your passenger ratings will appear here."}</div>}
           </section>
           <p className="safety">Keep the app open during a trip. If the network drops, GPS points are saved on this device and uploaded automatically when the connection returns. Points still queued when a trip ends are discarded. Follow your SACCO’s safety procedures.</p>
           <section className="support-panel" aria-labelledby="support-title">

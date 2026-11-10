@@ -5,6 +5,7 @@ export const bookingDetailInclude = {
   trip: { select: { id: true, saccoId: true, status: true, scheduledAt: true, route: { select: { id: true, name: true, origin: true, destination: true } }, vehicle: { select: { fleetNumber: true, plateNumber: true } } } },
   assignedSeats: { orderBy: { seatNumber: "asc" as const } },
   boardingPass: true,
+  rating: { select: { stars: true, createdAt: true } },
   refunds: { orderBy: { requestedAt: "desc" as const } }
 } as const;
 
@@ -67,6 +68,7 @@ export function toBookingDetail(booking: any): BookingDetail {
           token: passToken(booking.boardingPass)
         }
       : null,
-    refunds: booking.refunds.map(toRefundSummary)
+    refunds: booking.refunds.map(toRefundSummary),
+    rating: booking.rating ? { stars: booking.rating.stars, createdAt: booking.rating.createdAt.toISOString() } : null
   };
 }

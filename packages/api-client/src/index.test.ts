@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { explainError } from "./friendly.js";
 import { ApiClientError, MatatuApiClient } from "./index.js";
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -56,6 +57,15 @@ test("uses the rate-limit message when the server returns a string error", async
     assert.equal(error.retryable, true);
     return true;
   });
+});
+
+test("explains payment and sign-in failures in plain language", () => {
+  const mpesa = new ApiClientError(503, "MPESA_NOT_CONFIGURED", "M-Pesa is not configured for this deployment");
+  assert.match(explainError(mpesa, "fallback"), /pay the conductor in cash/);
+  const auth = new ApiClientError(401, "AUTH_INVALID", "Invalid phone number or password");
+  assert.match(explainError(auth, "fallback"), /0712 345 678/);
+  assert.equal(explainError(new Error("The stage list failed to load"), "fallback"), "The stage list failed to load");
+  assert.equal(explainError("nope", "Try again in a moment."), "Try again in a moment.");
 });
 
 test("reports a timeout as a retryable network failure", async () => {

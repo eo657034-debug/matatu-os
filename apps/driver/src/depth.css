@@ -1043,6 +1043,124 @@ body {
   }
 }
 
+.ratings-panel .rating-score {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 0 14px;
+  border-bottom: 1px solid rgba(9, 34, 27, .08);
+  margin-bottom: 14px;
+}
+
+.ratings-panel .rating-score strong {
+  grid-row: span 2;
+  font-size: 40px;
+  line-height: 1;
+  letter-spacing: -.02em;
+  color: var(--gold-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.ratings-panel .rating-stars {
+  color: var(--gold);
+  font-size: 17px;
+  letter-spacing: 2px;
+}
+
+.ratings-panel .rating-score small {
+  grid-column: 2;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.ratings-panel .rating-distribution {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ratings-panel .rating-distribution li {
+  display: grid;
+  grid-template-columns: 34px 1fr 28px;
+  align-items: center;
+  gap: 10px;
+}
+
+.ratings-panel .rating-star-label {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.ratings-panel .rating-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(9, 34, 27, .07);
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(9, 34, 27, .08);
+}
+
+.ratings-panel .rating-bar i {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald-bright), var(--gold));
+  transition: width .45s cubic-bezier(.22, .61, .36, 1);
+}
+
+.ratings-panel .rating-count {
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.ratings-panel .rating-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ratings-panel .rating-list li {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fff, #fbfaf4);
+  box-shadow: 0 1px 2px rgba(9, 34, 27, .06), 0 8px 18px rgba(9, 34, 27, .05);
+}
+
+.ratings-panel .rating-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.ratings-panel .rating-item-head small {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.ratings-panel .rating-list p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.ratings-panel .rating-list p.muted {
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .driver-stat,
   .driver-panel,

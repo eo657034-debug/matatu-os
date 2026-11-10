@@ -23,6 +23,11 @@ enum MembershipStatus {
   REMOVED
 }
 
+enum SaccoPlan {
+  BASIC
+  PREMIUM
+}
+
 enum TripStatus {
   SCHEDULED
   BOARDING
@@ -73,7 +78,8 @@ enum RefundStatus {
 
 model User {
   id           String           @id @default(cuid())
-  phone        String           @unique
+  phone        String
+  phoneHash    String?          @unique
   displayName  String
   passwordHash String
   role         UserRole
@@ -87,18 +93,21 @@ model User {
   auditEvents  AuditEvent[]
   incidents    IncidentReport[]
   payouts      Payout[]
+  ratingsGiven DriverRating[]
 }
 
 model Session {
-  id        String    @id @default(cuid())
-  userId    String
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String    @id @default(cuid())
+  userId       String
+  tokenHash    String    @unique
+  prevTokenHash String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, revokedAt, expiresAt])
+  @@index([prevTokenHash])
 }
 
 model Sacco {
@@ -106,6 +115,7 @@ model Sacco {
   name          String
   registration  String                 @unique
   active        Boolean                @default(true)
+  plan          SaccoPlan              @default(BASIC)
   createdAt     DateTime               @default(now())
   memberships   Membership[]
   vehicles      Vehicle[]
@@ -115,6 +125,7 @@ model Sacco {
   ledgerEntries FinancialLedgerEntry[]
   incidents     IncidentReport[]
   payouts       Payout[]
+  driverRatings DriverRating[]
 }
 
 model Membership {
@@ -138,6 +149,7 @@ model Driver {
   user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   assignments VehicleDriver[]
   trips       Trip[]
+  ratings     DriverRating[]
 }
 
 model Vehicle {
@@ -239,6 +251,7 @@ model Trip {
   refunds     Refund[]
   locations   TripLocation[]
   incidents   IncidentReport[]
+  ratings     DriverRating[]
 
   @@index([saccoId, status, scheduledAt])
 }
@@ -279,6 +292,7 @@ model Booking {
   assignedSeats   BookingSeat[]
   boardingPass    BoardingPass?
   refunds         Refund[]
+  rating          DriverRating?
 
   @@index([tripId, fromStageId, toStageId])
   @@index([tripId, status, holdExpiresAt])
@@ -511,4 +525,24 @@ model AuditEvent {
   actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([entity, entityId, createdAt])
+}
+
+model DriverRating {
+  id          String   @id @default(cuid())
+  saccoId     String
+  driverId    String
+  tripId      String
+  bookingId   String   @unique
+  passengerId String
+  stars       Int
+  comment     String?
+  createdAt   DateTime @default(now())
+  sacco       Sacco    @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+  driver      Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  passenger   User     @relation(fields: [passengerId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, createdAt])
+  @@index([saccoId, createdAt])
 }

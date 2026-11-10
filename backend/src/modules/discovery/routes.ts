@@ -11,6 +11,20 @@ import { computeTripProgress } from "../operations/progress.js";
 const searchQuery = z.object({ from: z.string().trim().max(120).optional(), to: z.string().trim().max(120).optional() });
 export const discoveryRouter: Router = Router({ mergeParams: true });
 
+/** Names of active SACCOs. Any signed-in person can list them; nothing financial is included. */
+export const discoveryIndexRouter: Router = Router();
+discoveryIndexRouter.get("/networks", authenticate, async (_req, res, next) => {
+  try {
+    const networks = await prisma.sacco.findMany({
+      where: { active: true },
+      select: { id: true, name: true, registration: true },
+      orderBy: { name: "asc" }
+    });
+    res.setHeader("Cache-Control", "private, max-age=30");
+    res.json({ data: networks });
+  } catch (error) { next(error); }
+});
+
 discoveryRouter.get("/tracking/active", authenticate, requireRoles("PASSENGER"), async (req, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");

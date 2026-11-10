@@ -1,11 +1,25 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+
+function constantTimeEquals(a: string, b: string): boolean {
+  // Digest both sides to fixed-length buffers so length (and content) is
+  // compared without leaking how many leading bytes matched.
+  const ha = createHash("sha256").update(a).digest();
+  const hb = createHash("sha256").update(b).digest();
+  return timingSafeEqual(ha, hb);
+}
+
 export function isMpesaCallbackAuthorized(
   expectedToken: string | undefined,
   authorizationHeader: string | undefined,
   callbackTokenHeader: string | undefined
 ): boolean {
+  // When no callback token is configured the shared secret is not in use
+  // (development/test). Production config validation requires the token, so
+  // this fail-open path is unreachable in a correctly configured deployment.
   if (!expectedToken) return true;
   const authorizationToken = authorizationHeader?.replace(/^Bearer\s+/i, "");
-  return authorizationToken === expectedToken || callbackTokenHeader === expectedToken;
+  if (authorizationToken && constantTimeEquals(authorizationToken, expectedToken)) return true;
+  return Boolean(callbackTokenHeader) && constantTimeEquals(callbackTokenHeader as string, expectedToken);
 }
 
 export function isC2bConfirmationValid(input: {

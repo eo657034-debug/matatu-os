@@ -1324,6 +1324,60 @@ select:focus {
   }
 }
 
+/* ---------- Revenue bar charts (Reports) ---------- */
+.bar-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 4px 0;
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(64px, 108px) 1fr minmax(64px, 92px);
+  align-items: center;
+  gap: 12px;
+}
+
+.bar-label {
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 640;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bar-track {
+  position: relative;
+  height: 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  box-shadow: inset 0 1px 2px rgba(13, 41, 32, .07);
+  overflow: hidden;
+}
+
+.bar-track i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--emerald-deep), var(--emerald) 58%, var(--emerald-bright));
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .28) inset, 0 6px 14px -8px rgba(7, 89, 67, .7);
+  transition: width 320ms cubic-bezier(.22, .68, .34, 1);
+}
+
+.bar-value {
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1333,4 +1387,54 @@ select:focus {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+.pill.plan {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  padding: .18rem .6rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 760;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  line-height: 1;
+}
+.brand .pill.plan { margin-left: auto; }
+.pill.plan.premium {
+  color: var(--gold-deep);
+  background: linear-gradient(135deg, var(--gold-soft), #fff7e2);
+  border-color: var(--gold);
+  box-shadow: 0 1px 2px rgba(138, 107, 47, .18);
+}
+.pill.plan.basic {
+  color: #45566a;
+  background: #eef3f8;
+  border-color: #cdd9e6;
+}
+.plan-summary { margin-top: 1.25rem; }
+.plan-features {
+  list-style: none;
+  margin: .75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: .5rem;
+}
+.plan-features li {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .6rem .75rem;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 12px;
+  background: color-mix(in srgb, #f7f9fc 60%, transparent);
+  font-weight: 560;
+}
+.plan-features .lock-icon {
+  font-size: 1rem;
+  line-height: 1;
+  filter: grayscale(35%);
+  opacity: .8;
 }

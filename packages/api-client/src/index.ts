@@ -1,4 +1,6 @@
-import type { ApiEnvelope, BoardingPassSummary, BoardingVerification, BookingDetail, BookingRefundSummary, BookingSummary, CapacitySummary, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PassengerTripSummary, PaymentSummary, PayoutRequestResponse, PayoutSummary, PublicTripTrackingItem, RefundQueueItem, RefundRequestResult, RouteSummary, SaccoOperationsSummary, SaccoSummary, TripLocation, TripManifest, TripProgress, TripSeatMap, TripSummary, UserSummary, VehicleClass, VehicleSummary } from "@matatu/shared-types";
+import type { ApiEnvelope, BoardingPassSummary, BoardingVerification, BookingDetail, BookingRefundSummary, BookingSummary, CapacitySummary, DriverListResponse, DriverRatingItem, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, MpesaProbeResult, NotificationsResponse, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PassengerListResponse, PassengerTripSummary, PaymentSummary, PaymentsReadiness, PaymentTransactionsResponse, PayoutRequestResponse, PayoutSummary, PlatformOverview, PublicNetwork, PublicTripTrackingItem, RatingsResponse, RefundQueueItem, RefundRequestResult, RouteSummary, SaccoOperationsSummary, SaccoSummary, TripLocation, TripManifest, TripProgress, TripSeatMap, TripSummary, UserSummary, VehicleClass, VehicleSummary } from "@matatu/shared-types";
+
+export { explainError } from "./friendly.js";
 
 export class ApiClientError extends Error {
   constructor(
@@ -140,6 +142,9 @@ export class MatatuApiClient {
   me() { return this.request<UserSummary & { memberships: Array<{ saccoId: string; status: string }> }>("/api/v1/auth/me"); }
   sacco(saccoId: string) { return this.request<SaccoSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}`); }
   saccoSummary(saccoId: string) { return this.request<SaccoOperationsSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/summary`); }
+  platformOverview() { return this.request<PlatformOverview>("/api/v1/saccos"); }
+  paymentsReadiness() { return this.request<PaymentsReadiness>("/api/v1/payments/integration"); }
+  probeMpesaCredentials() { return this.request<MpesaProbeResult>("/api/v1/payments/integration/probe", { method: "POST" }); }
   vehicles(saccoId: string) { return this.request<VehicleSummary[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/vehicles`); }
   createVehicle(saccoId: string, input: { fleetNumber: string; plateNumber: string; capacity: number; vehicleClass?: VehicleClass; modelName?: string }) { return this.request<VehicleSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/vehicles`, { method: "POST", body: JSON.stringify(input) }); }
   routes(saccoId: string) { return this.request<RouteSummary[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/routes`); }
@@ -148,6 +153,7 @@ export class MatatuApiClient {
   createFare(saccoId: string, routeId: string, input: { fromStageId: string; toStageId: string; amountMinor: number; currency: string; daysOfWeek: number[] }) { return this.request<{ id: string; routeId: string; fromStageId: string; toStageId: string; amountMinor: number; currency: string }>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/routes/${encodeURIComponent(routeId)}/fares`, { method: "POST", body: JSON.stringify(input) }); }
   trips(saccoId: string) { return this.request<TripSummary[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips`); }
   createTrip(saccoId: string, input: { routeId: string; vehicleId: string; driverId: string; scheduledAt: string }) { return this.request<TripSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips`, { method: "POST", body: JSON.stringify(input) }); }
+  discoveryNetworks() { return this.request<PublicNetwork[]>("/api/v1/discovery/networks"); }
   discoveryRoutes(saccoId: string, from?: string, to?: string) { const query = new URLSearchParams(); if (from) query.set("from", from); if (to) query.set("to", to); return this.request<RouteSummary[]>(`/api/v1/discovery/saccos/${encodeURIComponent(saccoId)}/routes?${query}`); }
   discoveryTrips(saccoId: string, from?: string, to?: string) { const query = new URLSearchParams(); if (from) query.set("from", from); if (to) query.set("to", to); return this.request<PassengerTripSummary[]>(`/api/v1/discovery/saccos/${encodeURIComponent(saccoId)}/trips?${query}`); }
   discoveryActiveTracking(saccoId: string) { return this.request<PublicTripTrackingItem[]>(`/api/v1/discovery/saccos/${encodeURIComponent(saccoId)}/tracking/active`); }
@@ -210,5 +216,19 @@ export class MatatuApiClient {
   incidents(saccoId: string) { return this.request<IncidentReportSummary[]>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/incidents`); }
   reportIncident(saccoId: string, input: { tripId?: string; vehicleId?: string; category: string; severity?: string; description: string; latitude?: number; longitude?: number }) { return this.request<IncidentReportSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/incidents`, { method: "POST", body: JSON.stringify(input) }); }
   resolveIncident(saccoId: string, incidentId: string, input: { status: "INVESTIGATING" | "RESOLVED" | "DISMISSED"; resolution: string }) { return this.request<IncidentReportSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/incidents/${encodeURIComponent(incidentId)}/resolve`, { method: "PATCH", body: JSON.stringify(input) }); }
+  passengers(saccoId: string) { return this.request<PassengerListResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/passengers`); }
+  drivers(saccoId: string) { return this.request<DriverListResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/drivers`); }
+  paymentTransactions(saccoId: string, options?: { status?: string; from?: string; to?: string }) {
+    const query = new URLSearchParams();
+    if (options?.status) query.set("status", options.status);
+    if (options?.from) query.set("from", options.from);
+    if (options?.to) query.set("to", options.to);
+    const qs = query.toString() ? `?${query.toString()}` : "";
+    return this.request<PaymentTransactionsResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/finance/payments${qs}`);
+  }
+  notifications(saccoId: string) { return this.request<NotificationsResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/operations/notifications`); }
+  ratings(saccoId: string) { return this.request<RatingsResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/ratings`); }
+  myDriverRatings(saccoId: string) { return this.request<RatingsResponse>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/ratings/mine`); }
+  submitRating(saccoId: string, payload: { bookingId: string; stars: number; comment?: string }) { return this.request<DriverRatingItem>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/ratings`, { method: "POST", body: JSON.stringify(payload) }); }
   initiateMpesa(saccoId: string, tripId: string, bookingId: string, phone: string, idempotencyKey: string) { return this.request<PaymentSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/payments/stk`, { method: "POST", body: JSON.stringify({ phone, idempotencyKey }) }); }
 }

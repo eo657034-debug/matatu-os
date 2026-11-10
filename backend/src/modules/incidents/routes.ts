@@ -4,6 +4,7 @@ import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
+import { requireSaccoFeature } from "../auth/entitlements.js";
 import { recordAudit } from "../audit/audit.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
 
@@ -24,7 +25,7 @@ const incidentResolveSchema = z.object({
 
 export const incidentsRouter: Router = Router({ mergeParams: true });
 
-incidentsRouter.get("/", authenticate, requireSaccoMembership, async (req, res, next) => {
+incidentsRouter.get("/", authenticate, requireSaccoMembership, requireSaccoFeature("incidents_crm"), async (req, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");
@@ -93,7 +94,7 @@ incidentsRouter.post("/", authenticate, requireSaccoMembership, validate(inciden
   }
 });
 
-incidentsRouter.patch("/:incidentId/resolve", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), validate(incidentResolveSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+incidentsRouter.patch("/:incidentId/resolve", authenticate, requireSaccoMembership, requireSaccoFeature("incidents_crm"), requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), validate(incidentResolveSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const incidentId = routeParam(req, "incidentId");

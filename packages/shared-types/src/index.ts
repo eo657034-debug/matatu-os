@@ -6,7 +6,35 @@ export type BookingSource = "ONLINE_APP" | "WALK_IN_CASH" | "STAGE_DESK";
 export type PaymentStatus = "PENDING" | "VERIFIED" | "FAILED" | "REFUNDED";
 
 export interface UserSummary { id: string; displayName: string; role: UserRole; phone?: string; }
-export interface SaccoSummary { id: string; name: string; registration: string; active: boolean; createdAt: string; }
+export type SaccoPlan = "BASIC" | "PREMIUM";
+export type SaccoFeature =
+  | "fleet_map_tracking"
+  | "analytics_exports"
+  | "finance_ledger_payouts"
+  | "incidents_crm";
+
+// Canonical plan entitlement map for the UI. Core transactional flows (booking, payment, driver
+// GPS writes, passenger tracking, ratings) are always available and are intentionally omitted.
+// The backend mirrors this in entitlements.ts; platform CREATOR oversight is never gated by plan.
+export const PLAN_FEATURES: Record<SaccoPlan, SaccoFeature[]> = {
+  BASIC: [],
+  PREMIUM: ["fleet_map_tracking", "analytics_exports", "finance_ledger_payouts", "incidents_crm"]
+};
+
+export const FEATURE_LABELS: Record<SaccoFeature, string> = {
+  fleet_map_tracking: "Live GPS fleet map & tracking",
+  analytics_exports: "Operations analytics & CSV exports",
+  finance_ledger_payouts: "Finance ledger & payouts",
+  incidents_crm: "Incidents & passenger/driver CRM"
+};
+
+export function planHasFeature(plan: SaccoPlan, feature: SaccoFeature): boolean {
+  return PLAN_FEATURES[plan]?.includes(feature) ?? false;
+}
+
+export interface SaccoSummary { id: string; name: string; registration: string; active: boolean; plan: SaccoPlan; createdAt: string; }
+/** Active SACCO a signed-in person can choose by name. No money, phones, or plan data. */
+export interface PublicNetwork { id: string; name: string; registration: string; }
 export interface VehicleSummary {
   id: string;
   fleetNumber: string;
@@ -134,6 +162,7 @@ export interface BookingDetail extends BookingSummary {
   seatAssignments: BookingSeatAssignment[];
   boardingPass: BoardingPassSummary | null;
   refunds: BookingRefundSummary[];
+  rating: { stars: number; createdAt: string } | null;
 }
 
 export interface BoardingVerification {
@@ -189,6 +218,69 @@ export interface SaccoOperationsSummary {
     totalVerifiedMinor: number;
     currency: string;
   };
+}
+
+export interface PlatformSaccoListItem {
+  id: string;
+  name: string;
+  registration: string;
+  active: boolean;
+  plan: SaccoPlan;
+  createdAt: string;
+  counts: {
+    activeVehicles: number;
+    activeRoutes: number;
+    totalTrips: number;
+    liveTrips: number;
+  };
+  quality: { averageStars: number | null; ratingCount: number };
+  revenue: { verifiedMinor: number; verifiedTransactions: number; currency: string };
+}
+
+export interface PlatformOverview {
+  generatedAt: string;
+  currency: string;
+  totals: {
+    saccos: number;
+    activeSaccos: number;
+    activeVehicles: number;
+    activeRoutes: number;
+    liveTrips: number;
+    verifiedRevenueMinor: number;
+  };
+  saccos: PlatformSaccoListItem[];
+}
+
+export interface PaymentsReadiness {
+  environment: "sandbox" | "production";
+  nodeEnv: string;
+  stk: {
+    configured: boolean;
+    consumerKey: boolean;
+    consumerSecret: boolean;
+    shortCode: boolean;
+    passkey: boolean;
+    callbackUrl: boolean;
+    callbackUrlSecure: boolean;
+  };
+  b2c: {
+    configured: boolean;
+    initiatorName: boolean;
+    securityCredential: boolean;
+    resultUrl: boolean;
+    resultUrlSecure: boolean;
+    queueTimeoutUrl: boolean;
+    queueTimeoutUrlSecure: boolean;
+  };
+  callback: { tokenConfigured: boolean };
+  payoutMode: "disabled" | "simulated" | "live";
+}
+
+export interface MpesaProbeResult {
+  configured: boolean;
+  ok: boolean;
+  environment: "sandbox" | "production";
+  message: string;
 }
 
 export type IncidentSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
@@ -399,6 +491,137 @@ export interface OperationsAnalytics {
 }
 
 export type OperationsExportDataset = "summary" | "routes" | "daily" | "alerts";
+
+export type MembershipStatus = "INVITED" | "ACTIVE" | "SUSPENDED" | "REMOVED";
+
+export interface PassengerSummary {
+  id: string;
+  displayName: string;
+  phone: string;
+  registeredAt: string;
+  totalTrips: number;
+  completedTrips: number;
+  activeBookings: number;
+  totalPaidMinor: number;
+  currency: string;
+  lastTripAt: string | null;
+}
+
+export interface PassengerListResponse {
+  generatedAt: string;
+  total: number;
+  passengers: PassengerSummary[];
+}
+
+export interface DriverAdminRow {
+  id: string;
+  userId: string;
+  displayName: string;
+  phone: string;
+  licenseNo: string;
+  verifiedAt: string | null;
+  membershipStatus: MembershipStatus;
+  assignedVehicles: Array<{ id: string; fleetNumber: string; plateNumber: string }>;
+  assignedRoutes: string[];
+}
+
+export interface DriverListResponse {
+  generatedAt: string;
+  total: number;
+  drivers: DriverAdminRow[];
+}
+
+export interface PaymentTransactionRow {
+  id: string;
+  provider: string;
+  providerRef: string | null;
+  merchantRequestId: string | null;
+  phone: string | null;
+  amountMinor: number;
+  currency: string;
+  status: PaymentStatus;
+  createdAt: string;
+  verifiedAt: string | null;
+  bookingReference: string;
+  passengerName: string;
+  tripId: string;
+  routeName: string;
+  vehiclePlate: string | null;
+}
+
+export interface PaymentTotals {
+  verifiedCount: number;
+  verifiedMinor: number;
+  pendingCount: number;
+  pendingMinor: number;
+  failedCount: number;
+  refundedCount: number;
+  mpesaMinor: number;
+  cashMinor: number;
+  currency: string;
+}
+
+export interface PaymentTransactionsResponse {
+  generatedAt: string;
+  totals: PaymentTotals;
+  transactions: PaymentTransactionRow[];
+}
+
+export type NotificationKind =
+  | "DRIVER_REGISTERED"
+  | "PASSENGER_REGISTERED"
+  | "PAYMENT_VERIFIED"
+  | "PAYMENT_FAILED"
+  | "UNMATCHED_PAYMENT"
+  | "INCIDENT_REPORTED"
+  | "INCIDENT_RESOLVED"
+  | "TRIP_STALE_GPS"
+  | "TRIP_NOT_STARTED"
+  | "TRIP_LONG_RUNNING"
+  | "VEHICLE_OFFLINE"
+  | "PAYOUT_RECONCILIATION"
+  | "ROUTE_WITHOUT_FARE";
+
+export type NotificationSeverity = "INFO" | "SUCCESS" | "WARNING" | "CRITICAL";
+
+export interface NotificationItem {
+  id: string;
+  kind: NotificationKind;
+  severity: NotificationSeverity;
+  title: string;
+  detail: string;
+  createdAt: string;
+  actionTarget: string | null;
+  actionLabel: string | null;
+}
+
+export interface NotificationsResponse {
+  generatedAt: string;
+  total: number;
+  items: NotificationItem[];
+}
+
+export interface RatingDistribution { stars: number; count: number; }
+export interface RatingAggregate { count: number; average: number; distribution: RatingDistribution[]; }
+export interface DriverRatingItem {
+  id: string;
+  driverId: string;
+  driverName: string;
+  passengerName: string;
+  tripId: string;
+  bookingId: string;
+  routeName: string | null;
+  stars: number;
+  comment: string | null;
+  createdAt: string;
+}
+export interface DriverRatingSummary extends RatingAggregate { driverId: string; }
+export interface RatingsResponse {
+  generatedAt: string;
+  overall: RatingAggregate;
+  drivers?: DriverRatingSummary[];
+  items: DriverRatingItem[];
+}
 
 export interface ApiError { code: string; message: string; }
 export interface ApiEnvelope<T> { data: T; requestId?: string; }

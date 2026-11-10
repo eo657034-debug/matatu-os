@@ -4,6 +4,23 @@ function baseUrl() {
   return env.MPESA_ENVIRONMENT === "production" ? "https://api.safaricom.co.ke" : "https://sandbox.safaricom.co.ke";
 }
 
+// Safaricom can be slow or unreachable; without a ceiling a hung request ties up the socket and the
+// caller. Every Daraja round-trip is bounded so a misbehaving provider fails fast and visibly.
+const MPESA_REQUEST_TIMEOUT_MS = 15_000;
+
+async function mpesaFetch(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MPESA_REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw new Error("M-Pesa request timed out");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function timestamp() {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Nairobi", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date()).replace(/[^0-9]/g, "").slice(0, 14);
 }
@@ -42,19 +59,52 @@ export function normalizePhone(phone: string) {
   throw new Error("Phone number must be a valid Kenyan mobile number");
 }
 
+// Requests an OAuth access token from Daraja. Shared by STK, B2C and the credential probe so there
+// is exactly one place that talks to /oauth/v1/generate. Never logs or returns secret material.
+export async function getMpesaAccessToken(): Promise<string> {
+  const config = credentialsConfig();
+  const oauth = await mpesaFetch(`${baseUrl()}/oauth/v1/generate?grant_type=client_credentials`, {
+    method: "GET",
+    headers: { Authorization: `Basic ${Buffer.from(`${config.consumerKey}:${config.consumerSecret}`).toString("base64")}` }
+  });
+  if (!oauth.ok) throw new Error(`M-Pesa OAuth request failed (HTTP ${oauth.status})`);
+  const oauthBody = await oauth.json() as { access_token?: string };
+  if (!oauthBody.access_token) throw new Error("M-Pesa OAuth token was not returned");
+  return oauthBody.access_token;
+}
+
+export interface MpesaCredentialProbe {
+  configured: boolean;
+  ok: boolean;
+  environment: "sandbox" | "production";
+  message: string;
+}
+
+// A no-money check that the configured Daraja credentials are accepted. It only requests an OAuth
+// token; it never initiates a payment, moves funds, or touches a booking.
+export async function probeMpesaCredentials(): Promise<MpesaCredentialProbe> {
+  const environment = env.MPESA_ENVIRONMENT;
+  if (!env.MPESA_CONSUMER_KEY || !env.MPESA_CONSUMER_SECRET) {
+    return { configured: false, ok: false, environment, message: "Daraja Consumer Key and Consumer Secret are not set. Payments stay disabled until credentials are configured." };
+  }
+  try {
+    await getMpesaAccessToken();
+    return { configured: true, ok: true, environment, message: `Daraja ${environment} credentials are valid (OAuth token issued).` };
+  } catch (error) {
+    return { configured: true, ok: false, environment, message: error instanceof Error ? error.message : "Daraja credential check failed" };
+  }
+}
+
 export async function initiateStkPush(input: { phone: string; amountMinor: number; accountReference: string; description: string }) {
   if (!isMpesaConfigured()) {
     throw new Error("M-Pesa Daraja configuration is incomplete");
   }
 
   const config = stkConfig();
-  const oauth = await fetch(`${baseUrl()}/oauth/v1/generate?grant_type=client_credentials`, { headers: { Authorization: `Basic ${Buffer.from(`${config.consumerKey}:${config.consumerSecret}`).toString("base64")}` } });
-  if (!oauth.ok) throw new Error("M-Pesa OAuth request failed");
-  const oauthBody = await oauth.json() as { access_token?: string };
-  if (!oauthBody.access_token) throw new Error("M-Pesa OAuth token was not returned");
+  const accessToken = await getMpesaAccessToken();
   const time = timestamp();
   const password = Buffer.from(`${config.shortCode}${config.passkey}${time}`).toString("base64");
-  const response = await fetch(`${baseUrl()}/mpesa/stkpush/v1/processrequest`, { method: "POST", headers: { Authorization: `Bearer ${oauthBody.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ BusinessShortCode: config.shortCode, Password: password, Timestamp: time, TransactionType: "CustomerPayBillOnline", Amount: Math.max(1, Math.ceil(input.amountMinor / 100)), PartyA: normalizePhone(input.phone), PartyB: config.shortCode, PhoneNumber: normalizePhone(input.phone), CallBackURL: config.callbackUrl, AccountReference: input.accountReference, TransactionDesc: input.description }) });
+  const response = await mpesaFetch(`${baseUrl()}/mpesa/stkpush/v1/processrequest`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ BusinessShortCode: config.shortCode, Password: password, Timestamp: time, TransactionType: "CustomerPayBillOnline", Amount: Math.max(1, Math.ceil(input.amountMinor / 100)), PartyA: normalizePhone(input.phone), PartyB: config.shortCode, PhoneNumber: normalizePhone(input.phone), CallBackURL: config.callbackUrl, AccountReference: input.accountReference, TransactionDesc: input.description }) });
   const body = await response.json() as { MerchantRequestID?: string; CheckoutRequestID?: string; ResponseCode?: string; ResponseDescription?: string };
   if (!response.ok || body.ResponseCode !== "0" || !body.CheckoutRequestID) throw new Error(body.ResponseDescription ?? "M-Pesa STK request failed");
   return body;
@@ -78,12 +128,7 @@ export async function initiateB2cDisbursement(input: {
   }
 
   const config = credentialsConfig();
-  const oauth = await fetch(`${baseUrl()}/oauth/v1/generate?grant_type=client_credentials`, {
-    headers: { Authorization: `Basic ${Buffer.from(`${config.consumerKey}:${config.consumerSecret}`).toString("base64")}` }
-  });
-  if (!oauth.ok) throw new Error("M-Pesa OAuth request failed for B2C");
-  const oauthBody = await oauth.json() as { access_token?: string };
-  if (!oauthBody.access_token) throw new Error("M-Pesa OAuth token was not returned");
+  const accessToken = await getMpesaAccessToken();
 
   const payload = {
     InitiatorName: env.MPESA_INITIATOR_NAME,
@@ -98,10 +143,10 @@ export async function initiateB2cDisbursement(input: {
     Occasion: input.occasion ?? "Matatu Payout"
   };
 
-  const response = await fetch(`${baseUrl()}/mpesa/b2c/v1/paymentrequest`, {
+  const response = await mpesaFetch(`${baseUrl()}/mpesa/b2c/v1/paymentrequest`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${oauthBody.access_token}`,
+      Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify(payload)

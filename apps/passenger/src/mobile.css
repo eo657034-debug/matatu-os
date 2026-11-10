@@ -1,0 +1,33 @@
+/* Phone-friendliness layer — imported after depth.css so it wins on narrow screens. */
+
+@media (max-width: 480px) {
+  /* Inputs below 16px make iOS Safari zoom the whole page on focus. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  /* Full-width booking panel instead of the desktop side column. */
+  .passenger-shell .booking {
+    width: 100%;
+  }
+
+  /* Thumb-reachable primary actions: reserve, pay, boarding pass, refund, rate. */
+  .reserve,
+  .ticket button,
+  .booking button,
+  .trip-rating .ticket-actions button,
+  .refresh-tickets {
+    min-height: 46px;
+  }
+
+  /* Comfortable seat taps. */
+  .seat-grid .seat {
+    min-height: 44px;
+  }
+
+  .passenger-quick-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

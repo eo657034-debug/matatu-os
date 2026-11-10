@@ -8,6 +8,7 @@ import { verifyPassword } from "./passwords.js";
 import { authenticate, isSessionPastAbsoluteLifetime, type AuthenticatedRequest } from "./middleware.js";
 import { createSessionSecret, hashSessionToken, issueAccessToken } from "./tokens.js";
 import { LoginAttemptTracker } from "./loginAttempts.js";
+import { observeLoginFailure } from "../../security/anomaly.js";
 
 const loginSchema = z.object({
   phone: z.string().min(9).max(20),
@@ -52,6 +53,7 @@ authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) 
     const user = await prisma.user.findFirst({ where: { phone: { in: candidatePhones } } });
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
       failedLoginAttempts.recordFailure(attemptKey);
+      await observeLoginFailure(req.ip ?? "unknown");
       throw new HttpError(401, "Invalid phone number or password", "AUTH_INVALID");
     }
 
@@ -90,11 +92,35 @@ authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) 
 authRouter.post("/refresh", validate(refreshSchema, "body"), async (req, res, next) => {
   try {
     const { refreshToken } = refreshSchema.parse(req.body);
+    const presentedHash = hashSessionToken(refreshToken);
     const session = await prisma.session.findFirst({
-      where: { tokenHash: hashSessionToken(refreshToken) },
+      where: { tokenHash: presentedHash },
       include: { user: { select: { role: true } } }
     });
-    if (!session || session.revokedAt || session.expiresAt <= new Date()) {
+    if (!session) {
+      // The presented token is not the current one. If it matches the hash we
+      // superseded on the last rotation, a stolen/rotated token is being
+      // replayed: revoke the whole session and fail closed (token-theft
+      // containment), then audit the reuse.
+      const reused = await prisma.session.findFirst({
+        where: { prevTokenHash: presentedHash, revokedAt: null }
+      });
+      if (reused) {
+        await prisma.session.update({ where: { id: reused.id }, data: { revokedAt: new Date(), prevTokenHash: null } });
+        await prisma.auditEvent.create({
+          data: {
+            actorId: reused.userId,
+            action: "TOKEN_REUSE_DETECTED",
+            entity: "Session",
+            entityId: reused.id,
+            metadata: { ip: req.ip ?? null }
+          }
+        });
+        throw new HttpError(401, "Refresh token reuse detected. Please sign in again.", "SESSION_REUSE_DETECTED");
+      }
+      throw new HttpError(401, "Refresh token is invalid or expired", "SESSION_INVALID");
+    }
+    if (session.revokedAt || session.expiresAt <= new Date()) {
       throw new HttpError(401, "Refresh token is invalid or expired", "SESSION_INVALID");
     }
     if (isSessionPastAbsoluteLifetime(session)) {
@@ -108,7 +134,7 @@ authRouter.post("/refresh", validate(refreshSchema, "body"), async (req, res, ne
     const newExpiresAt = new Date(Math.min(renewedExpiresAt, absoluteExpiresAt));
     await prisma.session.update({
       where: { id: session.id },
-      data: { tokenHash: hashSessionToken(newRefreshToken), expiresAt: newExpiresAt }
+      data: { prevTokenHash: session.tokenHash, tokenHash: hashSessionToken(newRefreshToken), expiresAt: newExpiresAt }
     });
 
     const accessToken = await issueAccessToken(session.userId, session.user.role, session.id, newExpiresAt);

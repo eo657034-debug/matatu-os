@@ -1,0 +1,31 @@
+/* Phone-friendliness layer — imported after depth.css so it wins on narrow screens.
+   The base app already collapses shells, stacks grids and turns the admin nav into a
+   hamburger menu; this layer only closes the remaining small-screen gaps. */
+
+@media (max-width: 480px) {
+  /* Inputs below 16px make iOS Safari zoom the whole page on focus. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .sacco-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sacco-actions input,
+  .sacco-actions button {
+    width: 100%;
+    min-height: 46px;
+  }
+
+  .content {
+    padding: 22px 14px 36px;
+  }
+
+  .quality-card {
+    padding: 16px;
+  }
+}

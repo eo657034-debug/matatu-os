@@ -4,6 +4,7 @@ import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
+import { requireSaccoFeature } from "../auth/entitlements.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
 import { isLocationFresh } from "./freshness.js";
 import { computeTripProgress } from "../operations/progress.js";
@@ -120,7 +121,7 @@ trackingRouter.post("/location/batch", authenticate, requireSaccoMembership, req
   }
 });
 
-trackingRouter.get("/location/latest", authenticate, requireSaccoMembership, async (req, res, next) => {
+trackingRouter.get("/location/latest", authenticate, requireSaccoMembership, requireSaccoFeature("fleet_map_tracking"), async (req, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const tripId = routeParam(req, "tripId");
@@ -140,7 +141,7 @@ trackingRouter.get("/location/latest", authenticate, requireSaccoMembership, asy
  * Live fleet map radar for SACCO Admin: returns the latest known GPS location for all active trips.
  * Includes driver contact details, so it is restricted to SACCO staff roles.
  */
-trackingRouter.get("/fleet/radar", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req, res, next) => {
+trackingRouter.get("/fleet/radar", authenticate, requireSaccoMembership, requireSaccoFeature("fleet_map_tracking"), requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     if (!saccoId) throw new HttpError(400, "SACCO ID is required", "SACCO_ID_REQUIRED");

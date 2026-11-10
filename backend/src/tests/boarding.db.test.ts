@@ -6,11 +6,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
 import supertest from "supertest";
 import { createApp } from "../app.js";
+import { prisma } from "../db/prisma.js";
 
-const prisma = new PrismaClient();
 const app = supertest(createApp());
 const password = "BoardingTest-Passw0rd!";
 const prefix = `itest-bp-${randomUUID().slice(0, 8)}`;

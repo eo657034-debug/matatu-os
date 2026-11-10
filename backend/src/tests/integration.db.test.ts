@@ -13,12 +13,11 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
 import supertest from "supertest";
 import { createApp } from "../app.js";
+import { prisma } from "../db/prisma.js";
 import { env } from "../config/env.js";
 
-const prisma = new PrismaClient();
 const app = supertest(createApp());
 
 let dbAvailable = false;
@@ -195,6 +194,27 @@ async function createC2bCallbackFixture() {
   return { booking, transactionId, providerEventId };
 }
 
+async function createRatingFixture(status: "COMPLETED" | "SCHEDULED" = "COMPLETED") {
+  const suffix = randomUUID();
+  const now = Date.now();
+  const trip = await prisma.trip.create({
+    data: {
+      saccoId: world.saccoId!, routeId: world.routeId!, vehicleId: world.vehicleId!, driverId: world.driverId!,
+      status, scheduledAt: new Date(now - 7_200_000),
+      startedAt: status === "COMPLETED" ? new Date(now - 7_000_000) : null,
+      completedAt: status === "COMPLETED" ? new Date(now - 3_600_000) : null
+    }
+  });
+  const booking = await prisma.booking.create({
+    data: {
+      reference: `ITEST-RATE-${suffix}`, passengerId: passenger.id!, tripId: trip.id, seats: 1,
+      idempotencyKey: `itest-rate-booking-${suffix}`, fromStageId: world.stageAId!, toStageId: world.stageBId!,
+      fareAmountMinor: 15000, currency: "KES", status: "CONFIRMED", confirmedAt: new Date(now - 7_100_000)
+    }
+  });
+  return { trip, booking };
+}
+
 async function withC2bShortCode<T>(run: (shortCode: string) => Promise<T>): Promise<T> {
   const configuredShortCode = env.MPESA_SHORT_CODE;
   const shortCode = configuredShortCode ?? "ITEST-SHORT-CODE";
@@ -239,7 +259,7 @@ before(async () => {
   const suffix = randomUUID().slice(0, 8);
 
   const sacco = await prisma.sacco.create({
-    data: { id: `itest-sacco-${suffix}`, name: "ITest SACCO", registration: `ITEST-${suffix}`, active: true }
+    data: { id: `itest-sacco-${suffix}`, name: "ITest SACCO", registration: `ITEST-${suffix}`, active: true, plan: "PREMIUM" }
   });
   integrationSaccoId = sacco.id;
   const adminUser = await prisma.user.create({
@@ -341,10 +361,10 @@ test("login persists a session, issues a working access token, and an audit even
 
 test("login rejects a wrong password and does not create a session", async () => {
   if (!dbAvailable) return;
-  const before_ = await prisma.session.count({ where: { user: { phone: otherAdmin.phone! } } });
+  const before_ = await prisma.session.count({ where: { userId: otherAdmin.id! } });
   const res = await app.post("/api/v1/auth/login").send({ phone: otherAdmin.phone!, password: "WrongPassword-123!" });
   assert.equal(res.status, 401);
-  const after_ = await prisma.session.count({ where: { user: { phone: otherAdmin.phone! } } });
+  const after_ = await prisma.session.count({ where: { userId: otherAdmin.id! } });
   assert.equal(after_, before_);
 });
 
@@ -829,3 +849,276 @@ test("operator reconciliation settles a payout once and rejects conflicting outc
   assert.equal(conflicting.status, 409);
   assert.equal(conflicting.body.error.code, "PAYOUT_ALREADY_RESOLVED");
 });
+
+test("passenger rates a completed booking once; guards, reads, and aggregates behave", async () => {
+  if (!dbAvailable) return;
+  passenger.token = passenger.token ?? await login(passenger.phone!);
+  admin.token = admin.token ?? await login(admin.phone!);
+  const rateUrl = `/api/v1/saccos/${world.saccoId}/ratings`;
+  const asPassenger = { Authorization: `Bearer ${passenger.token}` };
+  const asAdmin = { Authorization: `Bearer ${admin.token}` };
+
+  const { booking } = await createRatingFixture("COMPLETED");
+
+  // Only a PASSENGER may submit; an admin is rejected by the role guard.
+  const wrongRole = await app.post(rateUrl).set(asAdmin).send({ bookingId: booking.id, stars: 5 });
+  assert.equal(wrongRole.status, 403);
+
+  // Stars outside 1..5 fail validation.
+  const badStars = await app.post(rateUrl).set(asPassenger).send({ bookingId: booking.id, stars: 9 });
+  assert.equal(badStars.status, 400);
+  assert.equal(badStars.body.error.code, "VALIDATION_ERROR");
+
+  // A confirmed booking on a not-yet-completed trip cannot be rated.
+  const pending = await createRatingFixture("SCHEDULED");
+  const notCompleted = await app.post(rateUrl).set(asPassenger).send({ bookingId: pending.booking.id, stars: 4 });
+  assert.equal(notCompleted.status, 409);
+  assert.equal(notCompleted.body.error.code, "TRIP_NOT_COMPLETED");
+
+  // Valid submit returns 201 and attributes the rating to the trip's driver.
+  const created = await app.post(rateUrl).set(asPassenger).send({ bookingId: booking.id, stars: 4, comment: "Smooth ride" });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.data.stars, 4);
+  assert.equal(created.body.data.driverId, world.driverId);
+  assert.equal(created.body.data.routeName, "ITest Route");
+  assert.equal(await prisma.auditEvent.count({ where: { action: "DRIVER_RATED", entityId: created.body.data.id } }), 1);
+
+  // A second rating for the same booking is rejected.
+  const duplicate = await app.post(rateUrl).set(asPassenger).send({ bookingId: booking.id, stars: 1 });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error.code, "RATING_EXISTS");
+
+  // Admin read lists the rating with a real aggregate.
+  const adminRead = await app.get(rateUrl).set(asAdmin);
+  assert.equal(adminRead.status, 200);
+  assert.ok(adminRead.body.data.items.some((i: { bookingId: string }) => i.bookingId === booking.id));
+  assert.ok(adminRead.body.data.overall.count >= 1);
+  assert.ok(Array.isArray(adminRead.body.data.drivers));
+
+  // The /mine projection is driver-only; a passenger is rejected.
+  const mineDenied = await app.get(`${rateUrl}/mine`).set(asPassenger);
+  assert.equal(mineDenied.status, 403);
+});
+
+test("plan entitlements gate Premium modules: BASIC admin is blocked, core ops stay open, CREATOR bypasses", async () => {
+  if (!dbAvailable) return;
+  const { hashPassword } = await import("../modules/auth/passwords.js");
+  const passwordHash = await hashPassword(password);
+  const suffix = randomUUID().slice(0, 8);
+  const basicSaccoId = `itest-basic-${suffix}`;
+  const basicAdminId = `itest-basic-admin-${suffix}`;
+  const creatorId = `itest-creator-${suffix}`;
+
+  try {
+    await prisma.sacco.create({
+      data: { id: basicSaccoId, name: "ITest BASIC SACCO", registration: `ITESTB-${suffix}`, active: true, plan: "BASIC" }
+    });
+    const basicAdmin = await prisma.user.create({
+      data: { id: basicAdminId, phone: `+25479${suffix}`, displayName: "ITest Basic Admin", role: "SACCO_ADMIN", passwordHash }
+    });
+    await prisma.membership.create({ data: { userId: basicAdmin.id, saccoId: basicSaccoId, status: "ACTIVE" } });
+    const creator = await prisma.user.create({
+      data: { id: creatorId, phone: `+25478${suffix}`, displayName: "ITest Creator", role: "CREATOR", passwordHash }
+    });
+    const basicToken = await login(basicAdmin.phone);
+    const creatorToken = await login(creator.phone);
+    const asBasic = { Authorization: `Bearer ${basicToken}` };
+    const asCreator = { Authorization: `Bearer ${creatorToken}` };
+
+    // Premium finance module is hard-blocked for a BASIC tenant that IS a member.
+    const ledger = await app.get(`/api/v1/saccos/${basicSaccoId}/finance/ledger`).set(asBasic);
+    assert.equal(ledger.status, 403, JSON.stringify(ledger.body));
+    assert.equal(ledger.body.error.code, "PLAN_UPGRADE_REQUIRED");
+    assert.equal(ledger.body.error.details.feature, "finance_ledger_payouts");
+    assert.equal(ledger.body.error.details.plan, "BASIC");
+
+    // Premium fleet radar is hard-blocked for BASIC.
+    const radar = await app.get(`/api/v1/saccos/${basicSaccoId}/tracking/fleet/radar`).set(asBasic);
+    assert.equal(radar.status, 403, JSON.stringify(radar.body));
+    assert.equal(radar.body.error.details.feature, "fleet_map_tracking");
+
+    // Core operational reads stay open on BASIC (not gated).
+    const trips = await app.get(`/api/v1/saccos/${basicSaccoId}/trips`).set(asBasic);
+    assert.equal(trips.status, 200, JSON.stringify(trips.body));
+
+    // A CREATOR bypasses both membership and the plan gate, even on a BASIC SACCO.
+    const creatorLedger = await app.get(`/api/v1/saccos/${basicSaccoId}/finance/ledger`).set(asCreator);
+    assert.equal(creatorLedger.status, 200, JSON.stringify(creatorLedger.body));
+  } finally {
+    await prisma.session.deleteMany({ where: { userId: { in: [basicAdminId, creatorId] } } });
+    await prisma.membership.deleteMany({ where: { saccoId: basicSaccoId } });
+    await prisma.sacco.deleteMany({ where: { id: basicSaccoId } });
+    await prisma.user.deleteMany({ where: { id: { in: [basicAdminId, creatorId] } } });
+  }
+});
+
+test("payments integration status + credential probe are CREATOR-only and fail closed", async () => {
+  if (!dbAvailable) return;
+  const { hashPassword } = await import("../modules/auth/passwords.js");
+  const passwordHash = await hashPassword(password);
+  const suffix = randomUUID().slice(0, 8);
+  const creatorId = `itest-pay-creator-${suffix}`;
+
+  try {
+    const creator = await prisma.user.create({
+      data: { id: creatorId, phone: `+25477${suffix}`, displayName: "ITest Pay Creator", role: "CREATOR", passwordHash }
+    });
+    const creatorToken = await login(creator.phone);
+    admin.token = admin.token ?? await login(admin.phone!);
+    const asCreator = { Authorization: `Bearer ${creatorToken}` };
+    const asAdmin = { Authorization: `Bearer ${admin.token}` };
+
+    // Authorization: only CREATOR may read the integration posture; admin and anonymous are rejected.
+    const anonRead = await app.get("/api/v1/payments/integration");
+    assert.equal(anonRead.status, 401, JSON.stringify(anonRead.body));
+    const adminRead = await app.get("/api/v1/payments/integration").set(asAdmin);
+    assert.equal(adminRead.status, 403, JSON.stringify(adminRead.body));
+    const adminProbe = await app.post("/api/v1/payments/integration/probe").set(asAdmin);
+    assert.equal(adminProbe.status, 403, JSON.stringify(adminProbe.body));
+
+    // Readiness returns booleans only and must never leak a credential value.
+    const read = await app.get("/api/v1/payments/integration").set(asCreator);
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    const readiness = read.body.data;
+    assert.equal(typeof readiness.stk.configured, "boolean");
+    assert.equal(typeof readiness.b2c.configured, "boolean");
+    assert.ok(["sandbox", "production"].includes(readiness.environment));
+    const serialized = JSON.stringify(readiness);
+    // No secret material can appear in the posture, whatever the environment holds.
+    for (const value of [process.env.MPESA_CONSUMER_SECRET, process.env.MPESA_PASSKEY, process.env.MPESA_SECURITY_CREDENTIAL]) {
+      if (value && value.length >= 6) assert.ok(!serialized.includes(value), "readiness must not echo credential values");
+    }
+
+    // Fail-closed: with no complete Daraja credentials, the STK path is reported unconfigured.
+    const { isMpesaConfigured } = await import("../modules/payments/provider.js");
+    assert.equal(readiness.stk.configured, isMpesaConfigured());
+
+    // Probe is a no-money OAuth check; with no consumer key/secret it reports not-configured without a call.
+    const probe = await app.post("/api/v1/payments/integration/probe").set(asCreator);
+    assert.equal(probe.status, 200, JSON.stringify(probe.body));
+    assert.ok(typeof probe.body.data.ok === "boolean");
+    assert.ok(typeof probe.body.data.message === "string" && probe.body.data.message.length > 0);
+    if (!process.env.MPESA_CONSUMER_KEY || !process.env.MPESA_CONSUMER_SECRET) {
+      assert.equal(probe.body.data.configured, false);
+      assert.equal(probe.body.data.ok, false);
+    }
+
+    assert.equal(await prisma.auditEvent.count({ where: { action: "MPESA_CREDENTIAL_PROBE", entityId: "mpesa-daraja" } }) >= 1, true);
+  } finally {
+    await prisma.session.deleteMany({ where: { userId: { in: [creatorId] } } });
+    await prisma.auditEvent.deleteMany({ where: { actorId: creatorId } });
+    await prisma.user.deleteMany({ where: { id: creatorId } });
+  }
+});
+
+test("refresh-token rotation detects replay of a superseded token and revokes the session", async () => {
+  if (!dbAvailable) return;
+  const { hashPassword } = await import("../modules/auth/passwords.js");
+  const passwordHash = await hashPassword(password);
+  const suffix = randomUUID().slice(0, 8);
+  const userId = `itest-reuse-${suffix}`;
+
+  try {
+    const user = await prisma.user.create({
+      data: { id: userId, phone: `+25476${suffix}`, displayName: "ITest Reuse User", role: "DRIVER", passwordHash }
+    });
+
+    const loginRes = await app.post("/api/v1/auth/login").send({ phone: user.phone, password });
+    assert.equal(loginRes.status, 200, JSON.stringify(loginRes.body));
+    const firstRefreshToken = loginRes.body.data.refreshToken as string;
+    assert.ok(typeof firstRefreshToken === "string" && firstRefreshToken.length >= 32);
+
+    // Consecutive legitimate rotations always succeed.
+    const refresh1 = await app.post("/api/v1/auth/refresh").send({ refreshToken: firstRefreshToken });
+    assert.equal(refresh1.status, 200, JSON.stringify(refresh1.body));
+    const secondRefreshToken = refresh1.body.data.refreshToken as string;
+    assert.notEqual(secondRefreshToken, firstRefreshToken);
+
+    const refresh2 = await app.post("/api/v1/auth/refresh").send({ refreshToken: secondRefreshToken });
+    assert.equal(refresh2.status, 200, JSON.stringify(refresh2.body));
+    const thirdRefreshToken = refresh2.body.data.refreshToken as string;
+
+    // Replaying the immediately-superseded token is theft: fail closed and revoke.
+    const replay = await app.post("/api/v1/auth/refresh").send({ refreshToken: secondRefreshToken });
+    assert.equal(replay.status, 401, JSON.stringify(replay.body));
+    assert.equal(replay.body.error.code, "SESSION_REUSE_DETECTED");
+
+    // After reuse detection the whole session is revoked, so even the newest token is dead.
+    const afterRevoke = await app.post("/api/v1/auth/refresh").send({ refreshToken: thirdRefreshToken });
+    assert.equal(afterRevoke.status, 401, JSON.stringify(afterRevoke.body));
+
+    const audit = await prisma.auditEvent.findFirst({ where: { actorId: userId, action: "TOKEN_REUSE_DETECTED" } });
+    assert.ok(audit, "reuse must be audited");
+  } finally {
+    await prisma.auditEvent.deleteMany({ where: { actorId: userId } });
+    await prisma.session.deleteMany({ where: { userId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+  }
+});
+
+test("anomaly detectors emit durable security alerts (login spike + payout burst)", async () => {
+  if (!dbAvailable) return;
+  const { observeLoginFailure, observePayoutBurst } = await import("../security/anomaly.js");
+  const suffix = randomUUID().slice(0, 8);
+  const ipKey = `itest-anomaly-ip-${suffix}`;
+  const saccoKey = `itest-anomaly-sacco-${suffix}`;
+
+  try {
+    // Login spike (threshold 6): below threshold writes nothing, the crossing writes one alert.
+    for (let i = 0; i < 5; i += 1) await observeLoginFailure(ipKey);
+    assert.equal(await prisma.auditEvent.count({ where: { action: "SECURITY_ALERT_LOGIN_SPIKE", entityId: ipKey } }), 0);
+    await observeLoginFailure(ipKey);
+    const loginAlert = await prisma.auditEvent.findFirst({ where: { action: "SECURITY_ALERT_LOGIN_SPIKE", entityId: ipKey } });
+    assert.ok(loginAlert, "crossing the login threshold must alert");
+    assert.equal(loginAlert?.entity, "Security");
+    // The alert must never carry a phone number or credential, only the aggregate key.
+    assert.ok(!JSON.stringify(loginAlert?.metadata ?? {}).includes("+254"), "alert metadata must not include phone numbers");
+
+    // Payout burst (threshold 5).
+    for (let i = 0; i < 4; i += 1) await observePayoutBurst(saccoKey);
+    assert.equal(await prisma.auditEvent.count({ where: { action: "SECURITY_ALERT_PAYOUT_BURST", entityId: saccoKey } }), 0);
+    await observePayoutBurst(saccoKey);
+    assert.ok(await prisma.auditEvent.findFirst({ where: { action: "SECURITY_ALERT_PAYOUT_BURST", entityId: saccoKey } }));
+  } finally {
+    await prisma.auditEvent.deleteMany({ where: { entityId: { in: [ipKey, saccoKey] } } });
+  }
+});
+
+test("user phone is encrypted at rest yet resolves transparently for login", async () => {
+  if (!dbAvailable) return;
+  const { hashPassword } = await import("../modules/auth/passwords.js");
+  const passwordHash = await hashPassword(password);
+  const digits = randomUUID().replace(/\D/g, "").slice(0, 8);
+  const userId = `itest-enc-${digits}`;
+  const plain = `+2547${digits}`;
+  const altLocal = `07${digits}`; // 07XXXXXXXX canonicalises to the same 2547XXXXXXXX
+
+  try {
+    const created = await prisma.user.create({
+      data: { id: userId, phone: plain, displayName: "ITest Encrypted", role: "PASSENGER", passwordHash }
+    });
+    assert.equal(created.phone, plain, "the extension must decrypt phone on the create result");
+
+    // Read the raw column via $queryRaw, which bypasses the field-security extension.
+    const rawRows = await prisma.$queryRaw<{ phone: string; phoneHash: string | null }[]>`
+      SELECT phone, "phoneHash" FROM "User" WHERE id = ${userId}`;
+    assert.equal(rawRows.length, 1);
+    const stored = rawRows[0]!;
+    assert.ok(stored.phone.startsWith("v1:"), "the stored phone column must be an encrypted envelope");
+    assert.ok(!stored.phone.includes(digits), "ciphertext must not leak the number");
+    assert.ok(stored.phoneHash && stored.phoneHash.length === 64, "the blind index must be populated");
+
+    // Login by either representation resolves to the account through the blind index.
+    const intl = await app.post("/api/v1/auth/login").send({ phone: plain, password });
+    assert.equal(intl.status, 200, JSON.stringify(intl.body));
+    const local = await app.post("/api/v1/auth/login").send({ phone: altLocal, password });
+    assert.equal(local.status, 200, "an alternate format must canonicalise to the same blind index");
+  } finally {
+    await prisma.auditEvent.deleteMany({ where: { actorId: userId } });
+    await prisma.session.deleteMany({ where: { userId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+  }
+});
+
+
+
