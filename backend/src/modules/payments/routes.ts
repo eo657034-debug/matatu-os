@@ -1,18 +1,20 @@
 import { Router } from "express";
 import { z } from "zod";
-import { env } from "../../config/env.js";
 import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, requireRoles, type AuthenticatedRequest } from "../auth/middleware.js";
-import { initiateStkPush, isMpesaConfigured, normalizePhone, probeMpesaCredentials } from "./provider.js";
+import { requireStepUp } from "../auth/mfa/stepUp.js";
+import { hasB2cCapability, hasStkCapability, initiateStkPush, normalizePhone, probeMpesaCredentials, registerC2bUrls } from "./provider.js";
+import { authorizeSaccoCallback, platformCredentials, resolveSaccoMpesa } from "./tenantMpesa.js";
 import { paymentsReadiness } from "./readiness.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
-import { buildTicketSms, sendSms } from "../notifications/sms.js";
+import { buildTicketSms } from "../notifications/sms.js";
+import { enqueueSms } from "../../jobs/outbox.js";
 import { recordPaymentSplitLedger } from "../finance/ledger.js";
 import { parseB2cResult, settlePayoutResult } from "../finance/payouts.js";
 import { recordAudit } from "../audit/audit.js";
-import { isC2bConfirmationValid, isMpesaCallbackAuthorized, isStkCallbackAmountValid } from "./callbackValidation.js";
+import { isC2bConfirmationValid, isStkCallbackAmountValid } from "./callbackValidation.js";
 
 const paymentSchema = z.object({
   phone: z.string().min(9).max(20).refine((value) => {
@@ -30,39 +32,82 @@ paymentsRouter.post("/stk", authenticate, validate(paymentSchema, "body"), async
     const tripId = routeParam(req, "tripId");
     const saccoId = routeParam(req, "saccoId");
     if (!bookingId || !tripId || !saccoId || !req.auth) throw new HttpError(400, "Payment target and authentication are required", "PAYMENT_TARGET_REQUIRED");
-    if (!isMpesaConfigured()) throw new HttpError(503, "M-Pesa is not configured for this deployment", "MPESA_NOT_CONFIGURED");
+    const mpesa = await resolveSaccoMpesa(saccoId);
+    if (!mpesa || !hasStkCapability(mpesa.credentials)) {
+      throw new HttpError(503, "M-Pesa is not configured for this SACCO", "MPESA_NOT_CONFIGURED");
+    }
     const input = paymentSchema.parse(req.body);
     const booking = await prisma.booking.findFirst({ where: { id: bookingId, tripId, trip: { saccoId } } });
     if (!booking || booking.passengerId !== req.auth.userId) throw new HttpError(404, "Booking not found", "BOOKING_NOT_FOUND");
     if (booking.status === "CONFIRMED") throw new HttpError(409, "Booking is already confirmed", "BOOKING_ALREADY_CONFIRMED");
     if (booking.status !== "HELD" || !booking.holdExpiresAt || booking.holdExpiresAt <= new Date()) throw new HttpError(409, "Booking hold has expired", "BOOKING_EXPIRED");
     if (!booking.fareAmountMinor) throw new HttpError(409, "Booking does not have a locked fare", "FARE_NOT_LOCKED");
+    const fareAmountMinor = booking.fareAmountMinor;
     const existing = await prisma.payment.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
     if (existing) {
       if (existing.bookingId !== booking.id) throw new HttpError(409, "Payment idempotency key is already used", "PAYMENT_IDEMPOTENCY_REUSED");
       res.json({ data: existing, idempotent: true });
       return;
     }
-    const pending = await prisma.payment.findFirst({
-      where: {
-        bookingId: booking.id,
-        provider: "MPESA",
-        status: "PENDING",
-        createdAt: { gt: new Date(Date.now() - 5 * 60_000) }
-      },
-      orderBy: { createdAt: "desc" }
+    const staleBefore = new Date(Date.now() - 5 * 60_000);
+    const reservation = await prisma.$transaction(async (tx) => {
+      // Serialise STK starts for the same booking. Without this lock two
+      // concurrent requests could each see no pending payment and both charge.
+      await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${booking.id} FOR UPDATE`;
+      const fresh = await tx.booking.findUnique({
+        where: { id: booking.id },
+        select: { status: true, holdExpiresAt: true }
+      });
+      if (!fresh || fresh.status !== "HELD" || !fresh.holdExpiresAt || fresh.holdExpiresAt <= new Date()) {
+        throw new HttpError(409, "Booking hold has expired", "BOOKING_EXPIRED");
+      }
+      const pending = await tx.payment.findFirst({
+        where: {
+          bookingId: booking.id,
+          provider: "MPESA",
+          status: "PENDING",
+          createdAt: { gt: staleBefore }
+        },
+        orderBy: { createdAt: "desc" }
+      });
+      if (pending) return { pending, created: null };
+      // Close abandoned attempts so the one-pending-payment index allows a
+      // retry. If M-Pesa later reports success for a closed attempt, the
+      // callback records it as RECONCILIATION_REQUIRED instead of crediting it.
+      await tx.payment.updateMany({
+        where: {
+          bookingId: booking.id,
+          provider: "MPESA",
+          status: "PENDING",
+          createdAt: { lte: staleBefore }
+        },
+        data: { status: "FAILED" }
+      });
+      const created = await tx.payment.create({
+        data: {
+          bookingId: booking.id,
+          idempotencyKey: input.idempotencyKey,
+          provider: "MPESA",
+          phone: normalizePhone(input.phone),
+          amountMinor: fareAmountMinor,
+          currency: booking.currency,
+          status: "PENDING"
+        }
+      });
+      return { pending: null, created };
     });
-    if (pending) {
+
+    if (reservation.pending) {
       res.status(202).json({
-        data: pending,
+        data: reservation.pending,
         idempotent: true,
         message: "A payment request is already pending. Complete it before starting another."
       });
       return;
     }
-    const payment = await prisma.payment.create({ data: { bookingId: booking.id, idempotencyKey: input.idempotencyKey, provider: "MPESA", phone: normalizePhone(input.phone), amountMinor: booking.fareAmountMinor, currency: booking.currency, status: "PENDING" } });
+    const payment = reservation.created;
     try {
-      const stk = await initiateStkPush({ phone: input.phone, amountMinor: booking.fareAmountMinor, accountReference: booking.reference, description: `Matatu booking ${booking.reference}` });
+      const stk = await initiateStkPush(mpesa.credentials, { phone: input.phone, amountMinor: booking.fareAmountMinor, accountReference: booking.reference, description: `Matatu booking ${booking.reference}` });
       if (!stk.CheckoutRequestID) throw new Error("M-Pesa did not return a checkout request ID");
       const updated = await prisma.payment.update({ where: { id: payment.id }, data: { checkoutRequestId: stk.CheckoutRequestID, ...(stk.MerchantRequestID !== undefined ? { merchantRequestId: stk.MerchantRequestID } : {}) } });
       await recordAudit({
@@ -70,7 +115,7 @@ paymentsRouter.post("/stk", authenticate, validate(paymentSchema, "body"), async
         action: "PAYMENT_STK_REQUESTED",
         entity: "Payment",
         entityId: updated.id,
-        metadata: { bookingId: booking.id, tripId: booking.tripId, amountMinor: updated.amountMinor }
+        metadata: { bookingId: booking.id, tripId: booking.tripId, amountMinor: updated.amountMinor, mpesaSource: mpesa.source, shortCode: mpesa.credentials.shortCode }
       });
       publishSaccoEvent(String(saccoId), "payment:updated", { payment: updated, bookingId: booking.id, tripId }, String(tripId));
       res.status(202).json({ data: updated, message: "Payment request sent. Confirmation will follow from the verified M-Pesa callback." });
@@ -92,10 +137,22 @@ paymentsRouter.post("/stk", authenticate, validate(paymentSchema, "body"), async
 
 export const mpesaCallbackRouter: Router = Router();
 
-function requireMpesaCallbackAuthorization(req: import("express").Request): void {
-  if (!isMpesaCallbackAuthorized(env.MPESA_CALLBACK_TOKEN, req.header("authorization"), req.header("x-callback-token"))) {
-    throw new HttpError(401, "Invalid M-Pesa callback security token", "MPESA_CALLBACK_UNAUTHORIZED");
-  }
+function queryString(req: import("express").Request, key: string): string | null {
+  const value = req.query[key];
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+/**
+ * Authorises a Daraja callback. When the URL names a SACCO that has its own M-Pesa account, that
+ * SACCO's token is required; otherwise the platform token is accepted (development/demo only,
+ * because production requires tenant credentials). Returns the tenant the callback is bound to.
+ */
+async function requireMpesaCallbackAuthorization(req: import("express").Request) {
+  const provided = queryString(req, "token")
+    ?? req.header("authorization")?.replace(/^Bearer\s+/i, "")
+    ?? req.header("x-callback-token")
+    ?? null;
+  return authorizeSaccoCallback(queryString(req, "saccoId"), provided);
 }
 
 const c2bConfirmationSchema = z.object({
@@ -116,7 +173,7 @@ const c2bConfirmationSchema = z.object({
 
 mpesaCallbackRouter.post("/callback", async (req, res, next) => {
   try {
-    requireMpesaCallbackAuthorization(req);
+    const callbackAuth = await requireMpesaCallbackAuthorization(req);
 
     const callback = req.body?.Body?.stkCallback;
     if (!callback || typeof callback.CheckoutRequestID !== "string" || typeof callback.ResultCode !== "number") throw new HttpError(400, "Invalid M-Pesa callback", "MPESA_CALLBACK_INVALID");
@@ -127,8 +184,15 @@ mpesaCallbackRouter.post("/callback", async (req, res, next) => {
     const callbackAmount = typeof amountValue === "number" ? amountValue : Number(amountValue);
     const merchantRequestId = typeof callback.MerchantRequestID === "string" ? callback.MerchantRequestID : undefined;
     const providerEventId = `mpesa:${callback.CheckoutRequestID}:${callback.ResultCode}:${receipt ?? ""}`;
-    const payment = await prisma.payment.findUnique({ where: { checkoutRequestId: callback.CheckoutRequestID } });
+    const payment = await prisma.payment.findUnique({
+      where: { checkoutRequestId: callback.CheckoutRequestID },
+      include: { booking: { select: { trip: { select: { saccoId: true } } } } }
+    });
     if (!payment) return res.json({ ResultCode: 0, ResultDesc: "Accepted" });
+    if (callbackAuth.saccoId && payment.booking.trip.saccoId !== callbackAuth.saccoId) {
+      // The URL says one tenant but the checkout belongs to another: refuse rather than move money.
+      throw new HttpError(400, "M-Pesa callback does not belong to this SACCO", "MPESA_CALLBACK_TENANT_MISMATCH");
+    }
     const verified = callback.ResultCode === 0
       && isStkCallbackAmountValid(payment.amountMinor, callbackAmount, receipt);
     const callbackPayload = {
@@ -139,6 +203,7 @@ mpesaCallbackRouter.post("/callback", async (req, res, next) => {
       amountKes: Number.isFinite(callbackAmount) ? callbackAmount : null,
       receipt: receipt ?? null
     };
+    const eventExisted = await prisma.paymentEvent.findUnique({ where: { providerEventId }, select: { id: true } });
     const event = await prisma.paymentEvent.upsert({
       where: { providerEventId },
       create: {
@@ -150,7 +215,17 @@ mpesaCallbackRouter.post("/callback", async (req, res, next) => {
       },
       update: {}
     });
-    if (callback.ResultCode === 0 && !verified && payment.status === "PENDING") {
+    if (!eventExisted && callback.ResultCode === 0 && payment.status !== "PENDING" && payment.status !== "VERIFIED") {
+      // A success arrived for an attempt we already closed (stale retry or a
+      // duplicate charge). The money may have moved, so surface it for an
+      // operator instead of silently ignoring it.
+      await prisma.paymentEvent.update({ where: { id: event.id }, data: { eventType: "RECONCILIATION_REQUIRED" } });
+      console.warn("M-Pesa success for a non-pending payment requires reconciliation", {
+        providerEventId,
+        paymentId: payment.id,
+        paymentStatus: payment.status
+      });
+    } else if (callback.ResultCode === 0 && !verified && payment.status === "PENDING") {
       await prisma.paymentEvent.update({ where: { id: event.id }, data: { eventType: "RECONCILIATION_REQUIRED" } });
       console.warn("M-Pesa STK transaction requires reconciliation", { providerEventId, paymentId: payment.id });
     } else if (payment.status === "PENDING") {
@@ -245,7 +320,7 @@ mpesaCallbackRouter.post("/callback", async (req, res, next) => {
             amountMinor: booking.fareAmountMinor,
             currency: booking.currency
           });
-          void sendSms(booking.passenger.phone, smsText).catch((err) => console.error("Failed to send booking SMS:", err));
+          await enqueueSms({ to: booking.passenger.phone, message: smsText, dedupeKey: `ticket-sms:${payment.id}` });
         }
       }
     }
@@ -258,14 +333,14 @@ mpesaCallbackRouter.post("/callback", async (req, res, next) => {
 // Daraja B2C Result callback (URL registered with Safaricom as ResultURL)
 mpesaCallbackRouter.post("/b2c/result", async (req, res, next) => {
   try {
-    requireMpesaCallbackAuthorization(req);
+    const callbackAuth = await requireMpesaCallbackAuthorization(req);
     const parsed = parseB2cResult(req.body);
     if (!parsed || (!parsed.conversationId && !parsed.originatorConversationId && !parsed.transactionId)) {
       throw new HttpError(400, "Invalid M-Pesa B2C result payload", "B2C_RESULT_INVALID");
     }
 
     try {
-      const settlement = await settlePayoutResult({ parsed, timedOut: false });
+      const settlement = await settlePayoutResult({ parsed, timedOut: false, saccoId: callbackAuth.saccoId });
       if (settlement.status === "UNMATCHED" || settlement.status === "RECONCILIATION_REQUIRED") {
         console.warn("M-Pesa B2C result requires reconciliation", { payoutId: settlement.payoutId ?? null, status: settlement.status });
       }
@@ -287,13 +362,13 @@ mpesaCallbackRouter.post("/b2c/result", async (req, res, next) => {
 // Daraja B2C queue timeout callback (URL registered with Safaricom as QueueTimeOutURL)
 mpesaCallbackRouter.post("/b2c/timeout", async (req, res, next) => {
   try {
-    requireMpesaCallbackAuthorization(req);
+    const callbackAuth = await requireMpesaCallbackAuthorization(req);
     const parsed = parseB2cResult(req.body);
     if (!parsed || (!parsed.conversationId && !parsed.originatorConversationId && !parsed.transactionId)) {
       throw new HttpError(400, "Invalid M-Pesa B2C timeout payload", "B2C_TIMEOUT_INVALID");
     }
 
-    const settlement = await settlePayoutResult({ parsed, timedOut: true });
+    const settlement = await settlePayoutResult({ parsed, timedOut: true, saccoId: callbackAuth.saccoId });
     if (settlement.status === "UNMATCHED") {
       console.warn("M-Pesa B2C timeout is unmatched", { conversationId: parsed.conversationId ?? null });
     }
@@ -306,10 +381,24 @@ mpesaCallbackRouter.post("/b2c/timeout", async (req, res, next) => {
 // Daraja C2B Validation Webhook (URL Registered with Safaricom)
 mpesaCallbackRouter.post("/c2b/validation", async (req, res, next) => {
   try {
-    requireMpesaCallbackAuthorization(req);
-    const billReference = z.object({ BillRefNumber: z.string().trim().min(1).max(64) }).safeParse(req.body);
+    const callbackAuth = await requireMpesaCallbackAuthorization(req);
+    if (!callbackAuth.saccoId) {
+      throw new HttpError(400, "C2B callbacks must be bound to a SACCO", "MPESA_CALLBACK_TENANT_REQUIRED");
+    }
+    const billReference = z.object({
+      BillRefNumber: z.string().trim().min(1).max(64),
+      BusinessShortCode: z.union([z.string(), z.number()]).optional()
+    }).safeParse(req.body);
     if (!billReference.success) {
       return res.json({ ResultCode: "C2B00012", ResultDesc: "Rejected: Bill reference number is required" });
+    }
+
+    const mpesa = await resolveSaccoMpesa(callbackAuth.saccoId);
+    if (!mpesa || !hasStkCapability(mpesa.credentials)) {
+      return res.json({ ResultCode: "C2B00012", ResultDesc: "Rejected: this SACCO is not accepting M-Pesa payments" });
+    }
+    if (billReference.data.BusinessShortCode !== undefined && String(billReference.data.BusinessShortCode) !== mpesa.credentials.shortCode) {
+      return res.json({ ResultCode: "C2B00012", ResultDesc: "Rejected: short code does not match this SACCO" });
     }
 
     const booking = await prisma.booking.findFirst({
@@ -317,7 +406,8 @@ mpesaCallbackRouter.post("/c2b/validation", async (req, res, next) => {
         OR: [
           { reference: billReference.data.BillRefNumber },
           { id: billReference.data.BillRefNumber }
-        ]
+        ],
+        trip: { saccoId: callbackAuth.saccoId }
       },
       select: { status: true, holdExpiresAt: true }
     });
@@ -339,20 +429,42 @@ mpesaCallbackRouter.post("/c2b/validation", async (req, res, next) => {
 // Daraja C2B Confirmation Webhook (Official Paybill / Till confirmation)
 mpesaCallbackRouter.post("/c2b/confirmation", async (req, res, next) => {
   try {
-    requireMpesaCallbackAuthorization(req);
+    const callbackAuth = await requireMpesaCallbackAuthorization(req);
+    if (!callbackAuth.saccoId) {
+      throw new HttpError(400, "C2B callbacks must be bound to a SACCO", "MPESA_CALLBACK_TENANT_REQUIRED");
+    }
     const parseResult = c2bConfirmationSchema.safeParse(req.body);
     if (!parseResult.success) {
       throw new HttpError(400, "Invalid C2B confirmation payload", "C2B_PAYLOAD_INVALID", parseResult.error.issues);
     }
     const c2b = parseResult.data;
     const providerEventId = `c2b:${c2b.TransID}`;
+    const mpesa = await resolveSaccoMpesa(callbackAuth.saccoId);
+
+    // Money has already moved by the time a confirmation arrives, so an unconfigured or
+    // mismatched account is recorded for an operator instead of being rejected.
+    if (!mpesa) {
+      await prisma.paymentEvent.upsert({
+        where: { providerEventId },
+        create: {
+          provider: "MPESA_C2B",
+          providerEventId,
+          eventType: "RECONCILIATION_REQUIRED",
+          payload: { transactionId: c2b.TransID, billReference: c2b.BillRefNumber, saccoId: callbackAuth.saccoId, reason: "SACCO_M_PESA_NOT_CONFIGURED" }
+        },
+        update: {}
+      });
+      console.warn("M-Pesa C2B confirmation for a SACCO without M-Pesa credentials", { providerEventId, saccoId: callbackAuth.saccoId });
+      return res.json({ ResultCode: 0, ResultDesc: "Received; reconciliation required" });
+    }
 
     const booking = await prisma.booking.findFirst({
       where: {
         OR: [
           { reference: c2b.BillRefNumber },
           { id: c2b.BillRefNumber }
-        ]
+        ],
+        trip: { saccoId: callbackAuth.saccoId }
       },
       include: {
         passenger: { select: { phone: true } },
@@ -374,7 +486,8 @@ mpesaCallbackRouter.post("/c2b/confirmation", async (req, res, next) => {
       transactionId: c2b.TransID,
       billReference: c2b.BillRefNumber,
       amountMinor,
-      businessShortCode: c2b.BusinessShortCode ?? null
+      businessShortCode: c2b.BusinessShortCode ?? null,
+      saccoId: callbackAuth.saccoId
     };
 
     let settlement: { status: "VERIFIED" | "RECONCILIATION_REQUIRED" | "UNMATCHED"; paymentId?: string };
@@ -390,7 +503,7 @@ mpesaCallbackRouter.post("/c2b/confirmation", async (req, res, next) => {
         const valid = isC2bConfirmationValid({
           expectedAmountMinor: booking.fareAmountMinor,
           receivedAmountKes: c2b.TransAmount,
-          expectedShortCode: env.MPESA_SHORT_CODE,
+          expectedShortCode: mpesa.credentials.shortCode,
           receivedShortCode: c2b.BusinessShortCode,
           bookingStatus: booking.status,
           holdExpiresAt: booking.holdExpiresAt,
@@ -504,7 +617,7 @@ mpesaCallbackRouter.post("/c2b/confirmation", async (req, res, next) => {
         amountMinor,
         currency: "KES"
       });
-      void sendSms(booking.passenger.phone, smsText).catch((err) => console.error("Failed to send C2B booking SMS:", err));
+      await enqueueSms({ to: booking.passenger.phone, message: smsText, dedupeKey: `ticket-sms:${settlement.paymentId}` });
     }
 
     res.json({ ResultCode: 0, ResultDesc: "Accepted" });
@@ -525,10 +638,10 @@ paymentsAdminRouter.get("/integration", authenticate, requireRoles("CREATOR"), a
   }
 });
 
-paymentsAdminRouter.post("/integration/probe", authenticate, requireRoles("CREATOR"), async (req: AuthenticatedRequest, res, next) => {
+paymentsAdminRouter.post("/integration/probe", authenticate, requireRoles("CREATOR"), requireStepUp("payments.integration.probe"), async (req: AuthenticatedRequest, res, next) => {
   try {
     if (!req.auth) throw new HttpError(401, "Authentication required", "AUTH_REQUIRED");
-    const result = await probeMpesaCredentials();
+    const result = await probeMpesaCredentials(platformCredentials());
     await recordAudit({
       actorId: req.auth.userId,
       action: "MPESA_CREDENTIAL_PROBE",

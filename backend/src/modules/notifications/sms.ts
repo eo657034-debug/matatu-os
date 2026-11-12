@@ -26,7 +26,8 @@ export async function sendSms(to: string, message: string): Promise<SmsSendResul
   }
 
   if (!isSmsConfigured()) {
-    console.warn(`[SMS:Unavailable] To: ${normalizedRecipient} | Message: "${message}"`);
+    // Never log the recipient or body: messages can carry invite codes and phone numbers.
+    console.warn("[SMS:Unavailable] SMS provider is not configured; message was not sent.");
     return {
       success: false,
       recipient: normalizedRecipient,
@@ -57,11 +58,21 @@ export async function sendSms(to: string, message: string): Promise<SmsSendResul
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: formParams.toString()
+    body: formParams.toString(),
+    signal: AbortSignal.timeout(10_000)
+  }).catch((error: unknown) => {
+    // Timeouts and transport failures surface as an unresponsive provider, not a crash.
+    const name = error instanceof Error ? error.name : "SMS_TRANSPORT_ERROR";
+    console.error(`[SMS:Error] ${name}`);
+    return null;
   });
 
+  if (!response) {
+    return { success: false, recipient: normalizedRecipient, status: "SMS_PROVIDER_UNREACHABLE" };
+  }
+
   if (!response.ok) {
-    const errorText = await response.text();
+    const errorText = (await response.text()).slice(0, 200);
     console.error(`[SMS:Error] HTTP ${response.status}: ${errorText}`);
     return {
       success: false,
@@ -92,6 +103,55 @@ export async function sendSms(to: string, message: string): Promise<SmsSendResul
     ...(recipientResult?.messageId ? { messageId: recipientResult.messageId } : {}),
     ...(recipientResult?.cost ? { cost: recipientResult.cost } : {})
   };
+}
+
+function nairobiDeparture(instant: Date): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Nairobi",
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).format(instant);
+}
+
+/**
+ * Builds the SMS a driver receives when a dispatcher schedules them on a trip.
+ * Kept plain ASCII and under two GSM segments so the assignment is cheap to send.
+ */
+export function buildTripAssignmentSms(params: {
+  saccoName: string;
+  routeName: string;
+  origin: string;
+  destination: string;
+  plateNumber: string;
+  scheduledAt: Date;
+}): string {
+  return `${params.saccoName}: new trip ${params.routeName}, ${params.origin} to ${params.destination}. Vehicle ${params.plateNumber}. Departs ${nairobiDeparture(params.scheduledAt)}. Open the driver app for the manifest.`;
+}
+
+/** Builds the SMS a paid passenger receives when their trip is cancelled. */
+export function buildTripCancelledSms(params: {
+  saccoName: string;
+  routeName: string;
+  scheduledAt: Date;
+  bookingReference: string;
+  refundAmountMinor: number;
+  currency: string;
+}): string {
+  const amount = `${params.currency} ${Math.round(params.refundAmountMinor / 100)}`;
+  return `${params.saccoName}: trip ${params.routeName} on ${nairobiDeparture(params.scheduledAt)} was cancelled. ${amount} is queued for refund under booking ${params.bookingReference}.`;
+}
+
+/** Builds the SMS a driver receives when their assigned trip is cancelled. */
+export function buildTripCancelledDriverSms(params: {
+  saccoName: string;
+  routeName: string;
+  scheduledAt: Date;
+}): string {
+  return `${params.saccoName}: trip ${params.routeName} on ${nairobiDeparture(params.scheduledAt)} has been cancelled. Do not depart. Open the driver app for updates.`;
 }
 
 /**

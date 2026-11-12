@@ -32,7 +32,7 @@ function NairobiTime(date: Date) {
 
 export const faresRouter: Router = Router({ mergeParams: true });
 
-faresRouter.post("/", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), validate(fareSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+faresRouter.post("/", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER", "DRIVER", "RELIEF_DRIVER"), validate(fareSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const routeId = routeParam(req, "routeId");

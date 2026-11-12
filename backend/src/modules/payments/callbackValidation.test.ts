@@ -17,3 +17,11 @@ test("callback auth accepts Bearer or x-callback-token and rejects everything el
   assert.equal(isMpesaCallbackAuthorized(TOKEN, undefined, undefined), false, "missing credentials fail closed");
   assert.equal(isMpesaCallbackAuthorized(TOKEN, "Bearer", undefined), false, "empty bearer token rejected");
 });
+
+test("callback auth accepts a secret query token because Daraja cannot send headers", () => {
+  assert.equal(isMpesaCallbackAuthorized(TOKEN, undefined, undefined, TOKEN), true);
+  assert.equal(isMpesaCallbackAuthorized(TOKEN, undefined, undefined, "wrong"), false);
+  assert.equal(isMpesaCallbackAuthorized(TOKEN, undefined, undefined, ""), false);
+  assert.equal(isMpesaCallbackAuthorized(TOKEN, undefined, undefined, ["a", "b"]), false, "repeated query params are rejected");
+  assert.equal(isMpesaCallbackAuthorized(undefined, undefined, undefined, "anything"), true, "no token configured keeps local flows working");
+});

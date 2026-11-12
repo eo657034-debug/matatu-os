@@ -7,8 +7,10 @@ import { validate } from "../../http/validation.js";
 import { verifyPassword } from "./passwords.js";
 import { authenticate, isSessionPastAbsoluteLifetime, type AuthenticatedRequest } from "./middleware.js";
 import { createSessionSecret, hashSessionToken, issueAccessToken } from "./tokens.js";
-import { LoginAttemptTracker } from "./loginAttempts.js";
+import { DurableLoginAttemptTracker } from "./durableAttempts.js";
 import { observeLoginFailure } from "../../security/anomaly.js";
+import { mfaRouter } from "./mfa/routes.js";
+import { invitesRouter } from "./invites.js";
 
 const loginSchema = z.object({
   phone: z.string().min(9).max(20),
@@ -19,7 +21,7 @@ const refreshSchema = z.object({
   refreshToken: z.string().min(32).max(256)
 });
 
-const failedLoginAttempts = new LoginAttemptTracker();
+const failedLoginAttempts = new DurableLoginAttemptTracker("login");
 
 function normalizePhoneNumber(value: string): string {
   const digits = value.replace(/\D/g, "");
@@ -40,24 +42,27 @@ authRouter.use((_req, res, next) => {
   next();
 });
 
+authRouter.use("/mfa", mfaRouter);
+authRouter.use("/invites", invitesRouter);
+
 authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) => {
   try {
     const { phone, password } = loginSchema.parse(req.body);
     const normalizedPhone = normalizePhoneNumber(phone);
     const attemptKey = getLoginAttemptKey(req.ip, normalizedPhone);
-    if (failedLoginAttempts.isLocked(attemptKey)) {
+    if (await failedLoginAttempts.isLocked(attemptKey)) {
       throw new HttpError(429, "Too many failed login attempts. Please try again later.", "AUTH_RATE_LIMITED");
     }
 
     const candidatePhones = Array.from(new Set([phone, normalizedPhone, phone.startsWith("+") ? phone.replace(/\D/g, "") : `+${phone.replace(/\D/g, "")}`]));
     const user = await prisma.user.findFirst({ where: { phone: { in: candidatePhones } } });
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
-      failedLoginAttempts.recordFailure(attemptKey);
+      await failedLoginAttempts.recordFailure(attemptKey);
       await observeLoginFailure(req.ip ?? "unknown");
       throw new HttpError(401, "Invalid phone number or password", "AUTH_INVALID");
     }
 
-    failedLoginAttempts.clear(attemptKey);
+    await failedLoginAttempts.clear(attemptKey);
 
     const sessionSecret = createSessionSecret();
     const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12);

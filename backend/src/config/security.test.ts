@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { logRedaction, securityHeaders } from "./security.js";
+import { logRedaction, safeRequestSerializer, securityHeaders } from "./security.js";
 
 test("security headers deny scripts, objects, framing and external asset loads", () => {
   const helmet = securityHeaders as {
@@ -34,4 +34,18 @@ test("log redaction censors credentials and callback secrets, never the key", ()
     assert.ok(logRedaction.paths.includes(path), `expected redaction path ${path}`);
   }
   assert.equal(logRedaction.censor, "[redacted]");
+});
+
+test("request logging keeps the path but never the callback token in the query", () => {
+  const serialized = safeRequestSerializer({
+    id: "req-1",
+    method: "POST",
+    originalUrl: "/api/v1/payments/mpesa/callback?saccoId=abc&token=callback-secret",
+    headers: { authorization: "Bearer access-secret" },
+    socket: { remoteAddress: "127.0.0.1", remotePort: 1234 }
+  } as never);
+  assert.equal(serialized.url, "/api/v1/payments/mpesa/callback");
+  const line = JSON.stringify(serialized);
+  assert.ok(!line.includes("callback-secret"), "query token must not be logged");
+  assert.ok(!line.includes("saccoId"), "raw query must not be logged");
 });

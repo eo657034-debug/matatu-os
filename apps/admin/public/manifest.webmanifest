@@ -2,14 +2,21 @@
   "id": "/",
   "name": "Matatu OS SACCO Admin",
   "short_name": "SACCO Admin",
-  "description": "Manage SACCO fleet and operations with Matatu OS.",
+  "description": "Run your SACCO: fleet, routes, trips, staff, payments and safety.",
+  "lang": "en-KE",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
   "background_color": "#123c36",
   "theme_color": "#123c36",
+  "categories": ["business", "productivity"],
+  "prefer_related_applications": false,
   "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

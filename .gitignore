@@ -1,7 +1,7 @@
 
 # Continuity
 SESSION_HANDOFF.md
-.continuity/
+.continuity/*
 
 # Node and build output
 node_modules/
@@ -17,6 +17,8 @@ playwright-report/
 .env
 .env.*
 !.env.example
+# Per-SACCO Daraja handoff: copy the example, fill it, never commit it.
+deploy/mpesa-tenant.env
 .mcp.json
 
 # Local logs and OS files
@@ -24,3 +26,11 @@ playwright-report/
 *.pid
 .DS_Store
 Thumbs.db
+# Continuity decision memory — travels with the repo (runtime state stays ignored)
+!.continuity/decisions.jsonl
+!.continuity/.gitattributes
+!.continuity/SESSION_NOTES.md
+!.continuity/INSTRUCTIONS.md
+
+# Staged production bundles from scripts/release-build.mjs
+release/

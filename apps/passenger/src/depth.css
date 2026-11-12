@@ -1290,3 +1290,187 @@ body {
   font-size: 0.72rem;
   line-height: 1.4;
 }
+
+/* ── Privacy & my data ───────────────────────────────────────────────────── */
+
+.passenger-shell .privacy-panel {
+  position: relative;
+  display: grid;
+  gap: 14px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: linear-gradient(165deg, #fffdf9, #f8f5ed);
+  box-shadow: var(--shadow-rest), inset 0 1px 0 #fff;
+}
+
+.passenger-shell .privacy-heading h2 {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: 21px;
+  letter-spacing: -.03em;
+}
+
+.passenger-shell .privacy-intro {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.passenger-shell .privacy-message {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(13, 138, 102, .24);
+  border-radius: 10px;
+  background: linear-gradient(160deg, #eef7f1, #e2efe7);
+  color: #0d6b52;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.passenger-shell .privacy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.passenger-shell .privacy-actions button {
+  min-height: 42px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(150deg, #12966f, #064a39);
+  box-shadow: 0 3px 0 #03372c, 0 8px 16px rgba(4, 60, 45, .18), inset 0 1px 0 rgba(255, 255, 255, .24);
+  color: #fdfaf2;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.passenger-shell .privacy-actions button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.passenger-shell .privacy-actions button:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #03372c, 0 4px 10px rgba(4, 60, 45, .2);
+}
+
+.passenger-shell .privacy-actions button:focus-visible {
+  outline: 2px solid var(--emerald-bright);
+  outline-offset: 2px;
+}
+
+.passenger-shell .privacy-actions button:disabled {
+  opacity: .6;
+  cursor: default;
+}
+
+.passenger-shell .privacy-actions button.plain {
+  border: 1px solid var(--line-strong);
+  background: linear-gradient(160deg, #fff, #f6f2e8);
+  box-shadow: inset 0 1px 0 #fff, 0 2px 6px rgba(9, 34, 27, .05);
+  color: var(--ink-soft);
+}
+
+.passenger-shell .privacy-actions button.danger {
+  background: linear-gradient(150deg, #b8432c, #7f2417);
+  box-shadow: 0 3px 0 #5f1a10, 0 8px 16px rgba(127, 36, 23, .24), inset 0 1px 0 rgba(255, 255, 255, .2);
+  color: #fff4ef;
+}
+
+.passenger-shell .privacy-danger {
+  display: grid;
+  gap: 11px;
+  padding: 16px;
+  border: 1px solid rgba(184, 67, 44, .3);
+  border-radius: 12px;
+  background: linear-gradient(160deg, #fdf3ef, #f8e8e1);
+  box-shadow: inset 0 1px 0 #fff;
+}
+
+.passenger-shell .privacy-danger p {
+  margin: 0;
+  color: #7a3022;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.passenger-shell .privacy-danger label {
+  display: grid;
+  gap: 5px;
+  color: #81402f;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.passenger-shell .privacy-danger input {
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid rgba(184, 67, 44, .32);
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: inset 0 1px 3px rgba(122, 48, 34, .07);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.passenger-shell .privacy-danger input:focus {
+  outline: none;
+  border-color: #b8432c;
+  box-shadow: 0 0 0 3px rgba(184, 67, 44, .14);
+}
+
+.passenger-shell .privacy-details {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: linear-gradient(160deg, #fffdf8, #f8f5ed);
+  box-shadow: inset 0 1px 0 #fff;
+  padding: 12px 14px;
+}
+
+.passenger-shell .privacy-details summary {
+  color: var(--ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.passenger-shell .privacy-details summary::marker {
+  color: var(--gold-deep);
+}
+
+.passenger-shell .privacy-details p {
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.login .account-notice {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(33, 189, 142, .3);
+  border-radius: 9px;
+  background: rgba(33, 189, 142, .12);
+  color: #bfe9d8;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+:root[data-depth-mode="enhanced"] .passenger-shell .privacy-panel {
+  box-shadow:
+    0 3px 6px rgba(9, 34, 27, .08),
+    0 20px 40px rgba(9, 34, 27, .12),
+    0 44px 80px rgba(9, 34, 27, .09),
+    inset 0 1px 0 #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .passenger-shell .privacy-actions button {
+    transition-duration: .01ms !important;
+  }
+}

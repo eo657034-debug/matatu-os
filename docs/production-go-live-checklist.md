@@ -1,0 +1,67 @@
+# Production go-live checklist
+
+This is the next operational procedure to move Matatu OS from a validated codebase to a real production deployment.
+
+## 1. Production environment lock
+
+- Set `NODE_ENV=production` on the API host.
+- Do not run with demo defaults or placeholder secrets.
+- Use a dedicated PostgreSQL database and apply migrations with `pnpm db:deploy`.
+- Render the production API env from `deploy/env.production.example` into a secret manager or `0600` file on the host. Production ignores any `.env` left in the checkout, so every value must come from the service environment.
+- Keep `JWT_SECRET`, `FIELD_ENCRYPTION_KEY`, and `METRICS_TOKEN` unique and private.
+- Leave `HOST` unset so the API binds `127.0.0.1` behind the TLS proxy. Only set `HOST=0.0.0.0` for a separate ingress that reaches the process directly, with the port firewalled to it.
+
+## 2. Required secrets and origins
+
+- Set `WEB_ORIGIN` to the exact production admin origin.
+- Set `ADDITIONAL_WEB_ORIGINS` to the exact creator, driver, and passenger origins.
+- Set `PUBLIC_API_BASE_URL` to the HTTPS public API origin that Daraja can reach.
+- Set `TRUST_PROXY` explicitly: `true` means exactly one trusted hop (the reference Caddy deployment), a number sets an explicit hop count, and `false` is only for clients connecting directly. Production startup fails when it is unset, and the API normalises `true` to one hop so a spoofed `X-Forwarded-For` cannot escape per-IP rate limits.
+- Ensure `MFA_REQUIRED_ROLES=CREATOR,SACCO_ADMIN`.
+- Set `PAYOUT_MODE=disabled` until the live payout path is validated.
+- Set `SUBSCRIPTION_CALLBACK_URL` to the public HTTPS subscription callback (or rely on `PUBLIC_API_BASE_URL`) and give it a `SUBSCRIPTION_CALLBACK_TOKEN` (or keep `MPESA_CALLBACK_TOKEN`). A distinct token is recommended. See `docs/subscriptions.md`.
+
+## 3. Payment readiness
+
+- Connect each SACCO to its own Daraja account in the Admin console.
+- Validate callback registration on the public HTTPS origin.
+- Confirm STK and C2B callback URLs are reachable and the token is correct.
+- Run staging callbacks with real provider credentials before moving to production.
+- Premium subscription billing *always* uses the platform `MPESA_*` account, so that set is required whenever Premium is sold: consumer key/secret, short code, passkey, and a complete callback URL. A partial set fails startup; an empty set leaves subscription checkout returning `503`. Tenant payments never use it.
+- Before enabling Premium sales, confirm the platform short code can receive STK, `SUBSCRIPTION_CALLBACK_URL` is reachable, and one test payment activates and expires correctly. See `docs/subscriptions.md`.
+- Stale STK attempts are reconciled before closing: the settlement and subscription sweeps query Daraja and only close cleanly on a terminal failure. A success, a live prompt, or an unreadable answer is flagged `RECONCILIATION_REQUIRED`; check `/api/v1/metrics` for `matatu_stale_payments_reconciliation_total` and reconcile any hits against the M-Pesa statement before the next payout run.
+
+## 4. Operational controls
+
+- Verify the API is served only behind a TLS proxy.
+- Confirm firewall rules allow only the proxy and required admin/admin-side ingress.
+- Ensure the monitoring and metrics endpoint is token-protected.
+- Provider (Daraja) callbacks bypass the per-client global budget and use a dedicated 3000/min limiter per source address; alert if the callback routes start returning 429, since that means settlements are being dropped at the edge.
+- Set log retention, backup rotation, and restore drill schedule.
+- Confirm PostgreSQL backups are running and checksum-verified.
+
+## 5. Runtime verification
+
+- Run:
+  - `corepack pnpm typecheck`
+  - `corepack pnpm test`
+  - `corepack pnpm build`
+  - `corepack pnpm audit --prod --audit-level high`
+- Verify the API starts cleanly with the production config.
+- Run `corepack pnpm rehearse:production` locally: it builds the API and all four bundles, applies migrations to a throwaway database, starts the API with `NODE_ENV=production` behind a local TLS proxy, and checks headers, CORS, login/refresh, metrics auth, callback auth, and the PWA shells. It never touches `DATABASE_URL` data and drops its own database afterwards.
+- Check `/api/v1/health/live` and `/api/v1/health/ready`.
+- Validate login, refresh, booking, and payment flows with a real staging or production-like tenant.
+- Verify the driver GPS route on a physical device before rollout.
+
+## 6. Deployment cutover gate
+
+Only proceed to live traffic when all of the following are true:
+
+- production secrets are populated and non-placeholder
+- HTTPS and exact allowed origins are configured
+- MFA enforcement is enabled
+- payment callbacks are verified in staging
+- database migrations are applied and the database is backed up
+- the app builds and the API starts cleanly
+
+This checklist reflects the current repository hardening rules and is the operational next step before real-world deployment.

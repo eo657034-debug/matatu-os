@@ -1,17 +1,19 @@
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../../config/env.js";
 import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
 import { requireSaccoFeature } from "../auth/entitlements.js";
+import { requireStepUp } from "../auth/mfa/stepUp.js";
 import { recordAudit } from "../audit/audit.js";
-import { createPayout, reconcilePayout } from "./payouts.js";
+import { createPayout, approvePayout, reconcilePayout } from "./payouts.js";
 import { observePayoutBurst } from "../../security/anomaly.js";
 
 const b2cDisburseSchema = z.object({
   phone: z.string().min(9).max(20),
-  amountMinor: z.number().int().positive(),
+  amountMinor: z.number().int().positive().max(env.PAYOUT_MAX_PER_TRANSACTION_MINOR, `Amount exceeds the per-transaction limit of ${env.PAYOUT_MAX_PER_TRANSACTION_MINOR} minor units`),
   remarks: z.string().trim().min(3).max(100),
   accountType: z.enum(["VEHICLE_OWNER_PAYOUT", "DRIVER_DAILY_ALLOWANCE"]),
   idempotencyKey: z.string().trim().min(16).max(128)
@@ -199,7 +201,7 @@ financeRouter.post("/split-rule", authenticate, requireSaccoMembership, requireS
 });
 
 
-financeRouter.post("/disburse", authenticate, requireSaccoMembership, requireSaccoFeature("finance_ledger_payouts"), requireRoles("CREATOR", "SACCO_ADMIN"), validate(b2cDisburseSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+financeRouter.post("/disburse", authenticate, requireSaccoMembership, requireSaccoFeature("finance_ledger_payouts"), requireRoles("CREATOR", "SACCO_ADMIN"), requireStepUp("finance.disburse"), validate(b2cDisburseSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     if (!saccoId || !req.auth) throw new HttpError(400, "SACCO ID and authentication are required", "SACCO_ID_REQUIRED");
@@ -234,7 +236,25 @@ financeRouter.get("/payouts", authenticate, requireSaccoMembership, requireSacco
   }
 });
 
-financeRouter.patch("/payouts/:payoutId/reconcile", authenticate, requireSaccoMembership, requireSaccoFeature("finance_ledger_payouts"), requireRoles("CREATOR", "SACCO_ADMIN"), validate(reconcilePayoutSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+financeRouter.post("/payouts/:payoutId/approve", authenticate, requireSaccoMembership, requireSaccoFeature("finance_ledger_payouts"), requireRoles("CREATOR", "SACCO_ADMIN"), requireStepUp("finance.disburse"), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const saccoId = routeParam(req, "saccoId");
+    const payoutId = routeParam(req, "payoutId");
+    if (!saccoId || !payoutId || !req.auth) throw new HttpError(400, "SACCO and payout IDs are required", "PAYOUT_ID_REQUIRED");
+    const payout = await approvePayout({ saccoId, payoutId, actorId: req.auth.userId });
+    await observePayoutBurst(saccoId);
+    res.status(202).json({
+      data: {
+        payout,
+        message: "Payout approved and submitted to M-Pesa. Settlement is pending the provider result callback."
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+financeRouter.patch("/payouts/:payoutId/reconcile", authenticate, requireSaccoMembership, requireSaccoFeature("finance_ledger_payouts"), requireRoles("CREATOR", "SACCO_ADMIN"), requireStepUp("finance.disburse"), validate(reconcilePayoutSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const payoutId = routeParam(req, "payoutId");

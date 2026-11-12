@@ -158,7 +158,7 @@ operationsRouter.get("/notifications", authenticate, requireSaccoMembership, req
         select: { id: true, providerRef: true, phone: true, amountMinor: true, currency: true, createdAt: true, booking: { select: { reference: true } } }
       }),
       loadAlerts(saccoId),
-      prisma.user.count({ where: { role: "DRIVER", createdAt: { gte: since }, memberships: { some: { saccoId } } } }),
+      prisma.user.count({ where: { role: { in: ["DRIVER", "RELIEF_DRIVER"] }, createdAt: { gte: since }, memberships: { some: { saccoId } } } }),
       prisma.user.count({ where: { role: "PASSENGER", createdAt: { gte: since }, bookings: { some: { trip: { saccoId } } } } })
     ]);
 

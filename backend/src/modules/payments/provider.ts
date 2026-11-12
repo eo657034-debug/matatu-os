@@ -1,7 +1,7 @@
-import { env } from "../../config/env.js";
+import type { MpesaCredentials, MpesaEnvironment } from "./tenantMpesa.js";
 
-function baseUrl() {
-  return env.MPESA_ENVIRONMENT === "production" ? "https://api.safaricom.co.ke" : "https://sandbox.safaricom.co.ke";
+function baseUrl(environment: MpesaEnvironment) {
+  return environment === "production" ? "https://api.safaricom.co.ke" : "https://sandbox.safaricom.co.ke";
 }
 
 // Safaricom can be slow or unreachable; without a ceiling a hung request ties up the socket and the
@@ -25,30 +25,34 @@ function timestamp() {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Nairobi", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date()).replace(/[^0-9]/g, "").slice(0, 14);
 }
 
-function credentialsConfig() {
-  const values = [env.MPESA_CONSUMER_KEY, env.MPESA_CONSUMER_SECRET, env.MPESA_SHORT_CODE];
-  if (values.some((value) => !value)) throw new Error("M-Pesa Daraja credentials are incomplete");
-  return { consumerKey: env.MPESA_CONSUMER_KEY!, consumerSecret: env.MPESA_CONSUMER_SECRET!, shortCode: env.MPESA_SHORT_CODE! };
+interface DarajaErrorBody {
+  ResponseDescription?: string;
+  errorMessage?: string;
+  errorCode?: string;
 }
 
-function stkConfig() {
-  if (!env.MPESA_PASSKEY || !env.MPESA_CALLBACK_URL) throw new Error("M-Pesa STK configuration is incomplete");
-  return { ...credentialsConfig(), passkey: env.MPESA_PASSKEY, callbackUrl: env.MPESA_CALLBACK_URL };
+// Daraja returns its rejection details under errorCode/errorMessage, while success-shaped
+// responses use ResponseDescription. Surfacing both keeps a failed STK actionable instead of
+// collapsing every provider refusal into the same generic message.
+function darajaFailure(fallback: string, body: DarajaErrorBody): Error {
+  const description = body.ResponseDescription ?? body.errorMessage ?? fallback;
+  const code = body.errorCode ? ` [${body.errorCode}]` : "";
+  return new Error(`${description}${code}`.slice(0, 300));
 }
 
-export function isMpesaConfigured() {
-  return Boolean(env.MPESA_CONSUMER_KEY && env.MPESA_CONSUMER_SECRET && env.MPESA_SHORT_CODE && env.MPESA_PASSKEY && env.MPESA_CALLBACK_URL);
+export function hasStkCapability(credentials: MpesaCredentials): boolean {
+  return Boolean(credentials.consumerKey && credentials.consumerSecret && credentials.shortCode && credentials.passkey && credentials.callbackUrl);
 }
 
-export function isB2cConfigured() {
+export function hasB2cCapability(credentials: MpesaCredentials): boolean {
   return Boolean(
-    env.MPESA_CONSUMER_KEY
-    && env.MPESA_CONSUMER_SECRET
-    && env.MPESA_SHORT_CODE
-    && env.MPESA_INITIATOR_NAME
-    && env.MPESA_SECURITY_CREDENTIAL
-    && env.MPESA_B2C_RESULT_URL
-    && env.MPESA_B2C_QUEUE_TIMEOUT_URL
+    credentials.consumerKey
+    && credentials.consumerSecret
+    && credentials.shortCode
+    && credentials.initiatorName
+    && credentials.securityCredential
+    && credentials.resultUrl
+    && credentials.timeoutUrl
   );
 }
 
@@ -61,11 +65,10 @@ export function normalizePhone(phone: string) {
 
 // Requests an OAuth access token from Daraja. Shared by STK, B2C and the credential probe so there
 // is exactly one place that talks to /oauth/v1/generate. Never logs or returns secret material.
-export async function getMpesaAccessToken(): Promise<string> {
-  const config = credentialsConfig();
-  const oauth = await mpesaFetch(`${baseUrl()}/oauth/v1/generate?grant_type=client_credentials`, {
+export async function getMpesaAccessToken(credentials: Pick<MpesaCredentials, "environment" | "consumerKey" | "consumerSecret">): Promise<string> {
+  const oauth = await mpesaFetch(`${baseUrl(credentials.environment)}/oauth/v1/generate?grant_type=client_credentials`, {
     method: "GET",
-    headers: { Authorization: `Basic ${Buffer.from(`${config.consumerKey}:${config.consumerSecret}`).toString("base64")}` }
+    headers: { Authorization: `Basic ${Buffer.from(`${credentials.consumerKey}:${credentials.consumerSecret}`).toString("base64")}` }
   });
   if (!oauth.ok) throw new Error(`M-Pesa OAuth request failed (HTTP ${oauth.status})`);
   const oauthBody = await oauth.json() as { access_token?: string };
@@ -76,74 +79,142 @@ export async function getMpesaAccessToken(): Promise<string> {
 export interface MpesaCredentialProbe {
   configured: boolean;
   ok: boolean;
-  environment: "sandbox" | "production";
+  environment: MpesaEnvironment;
   message: string;
 }
 
-// A no-money check that the configured Daraja credentials are accepted. It only requests an OAuth
-// token; it never initiates a payment, moves funds, or touches a booking.
-export async function probeMpesaCredentials(): Promise<MpesaCredentialProbe> {
-  const environment = env.MPESA_ENVIRONMENT;
-  if (!env.MPESA_CONSUMER_KEY || !env.MPESA_CONSUMER_SECRET) {
-    return { configured: false, ok: false, environment, message: "Daraja Consumer Key and Consumer Secret are not set. Payments stay disabled until credentials are configured." };
+// A no-money check that Daraja accepts these credentials. It only requests an OAuth token; it
+// never initiates a payment, moves funds, or touches a booking.
+export async function probeMpesaCredentials(credentials: MpesaCredentials | null): Promise<MpesaCredentialProbe> {
+  const environment = credentials?.environment ?? "sandbox";
+  if (!credentials) {
+    return { configured: false, ok: false, environment, message: "No Daraja credentials are configured for this SACCO. Payments stay disabled until the SACCO's own Daraja app is saved." };
   }
   try {
-    await getMpesaAccessToken();
+    await getMpesaAccessToken(credentials);
     return { configured: true, ok: true, environment, message: `Daraja ${environment} credentials are valid (OAuth token issued).` };
   } catch (error) {
     return { configured: true, ok: false, environment, message: error instanceof Error ? error.message : "Daraja credential check failed" };
   }
 }
 
-export async function initiateStkPush(input: { phone: string; amountMinor: number; accountReference: string; description: string }) {
-  if (!isMpesaConfigured()) {
-    throw new Error("M-Pesa Daraja configuration is incomplete");
+export async function initiateStkPush(
+  credentials: MpesaCredentials,
+  input: { phone: string; amountMinor: number; accountReference: string; description: string }
+) {
+  if (!hasStkCapability(credentials)) {
+    throw new Error("This SACCO's M-Pesa STK configuration is incomplete");
   }
 
-  const config = stkConfig();
-  const accessToken = await getMpesaAccessToken();
+  const accessToken = await getMpesaAccessToken(credentials);
   const time = timestamp();
-  const password = Buffer.from(`${config.shortCode}${config.passkey}${time}`).toString("base64");
-  const response = await mpesaFetch(`${baseUrl()}/mpesa/stkpush/v1/processrequest`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ BusinessShortCode: config.shortCode, Password: password, Timestamp: time, TransactionType: "CustomerPayBillOnline", Amount: Math.max(1, Math.ceil(input.amountMinor / 100)), PartyA: normalizePhone(input.phone), PartyB: config.shortCode, PhoneNumber: normalizePhone(input.phone), CallBackURL: config.callbackUrl, AccountReference: input.accountReference, TransactionDesc: input.description }) });
-  const body = await response.json() as { MerchantRequestID?: string; CheckoutRequestID?: string; ResponseCode?: string; ResponseDescription?: string };
-  if (!response.ok || body.ResponseCode !== "0" || !body.CheckoutRequestID) throw new Error(body.ResponseDescription ?? "M-Pesa STK request failed");
+  const password = Buffer.from(`${credentials.shortCode}${credentials.passkey}${time}`).toString("base64");
+  const transactionType = credentials.shortCodeType === "TILL" ? "CustomerBuyGoodsOnline" : "CustomerPayBillOnline";
+  const response = await mpesaFetch(`${baseUrl(credentials.environment)}/mpesa/stkpush/v1/processrequest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      BusinessShortCode: credentials.shortCode,
+      Password: password,
+      Timestamp: time,
+      TransactionType: transactionType,
+      Amount: Math.max(1, Math.ceil(input.amountMinor / 100)),
+      PartyA: normalizePhone(input.phone),
+      PartyB: credentials.shortCode,
+      PhoneNumber: normalizePhone(input.phone),
+      CallBackURL: credentials.callbackUrl,
+      AccountReference: input.accountReference,
+      TransactionDesc: input.description
+    })
+  });
+  const body = await response.json() as { MerchantRequestID?: string; CheckoutRequestID?: string; ResponseCode?: string; ResponseDescription?: string } & DarajaErrorBody;
+  if (!response.ok || body.ResponseCode !== "0" || !body.CheckoutRequestID) throw darajaFailure("M-Pesa STK request failed", body);
   return body;
+}
+
+export interface StkQueryResult {
+  outcome: "SUCCESS" | "TERMINAL_FAILURE" | "PENDING" | "UNKNOWN";
+  resultCode: number | null;
+  description: string;
+}
+
+// Codes Daraja uses when the prompt ended without a payment. Any other code is not treated as a
+// clean failure: an unrecognised result could still have moved money, so the caller must record
+// reconciliation evidence instead of closing the attempt as if nothing happened.
+const STK_TERMINAL_RESULT_CODES = new Set([1, 1001, 1019, 1025, 1032, 1036, 1037, 2001, 9999]);
+
+/**
+ * Asks Daraja what became of an STK push whose callback never arrived. The query returns no
+ * receipt or amount, so a SUCCESS here confirms the attempt but can never be posted to the ledger
+ * without an operator reconciling it against the M-Pesa statement.
+ */
+export async function queryStkStatus(credentials: MpesaCredentials, checkoutRequestId: string): Promise<StkQueryResult> {
+  try {
+    const accessToken = await getMpesaAccessToken(credentials);
+    const time = timestamp();
+    const password = Buffer.from(`${credentials.shortCode}${credentials.passkey}${time}`).toString("base64");
+    const response = await mpesaFetch(`${baseUrl(credentials.environment)}/mpesa/stkpushquery/v1/query`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        BusinessShortCode: credentials.shortCode,
+        Password: password,
+        Timestamp: time,
+        CheckoutRequestID: checkoutRequestId
+      })
+    });
+    const body = await response.json() as { ResultCode?: string; ResultDesc?: string; ResponseDescription?: string } & DarajaErrorBody;
+
+    if (body.ResultCode !== undefined) {
+      const resultCode = Number(body.ResultCode);
+      const description = (body.ResultDesc ?? body.ResponseDescription ?? "M-Pesa returned no description").slice(0, 200);
+      if (resultCode === 0) return { outcome: "SUCCESS", resultCode, description };
+      if (resultCode === 4999) return { outcome: "PENDING", resultCode, description };
+      if (STK_TERMINAL_RESULT_CODES.has(resultCode)) return { outcome: "TERMINAL_FAILURE", resultCode, description };
+      return { outcome: "UNKNOWN", resultCode, description };
+    }
+
+    const detail = `${body.errorCode ?? ""} ${body.errorMessage ?? body.ResponseDescription ?? ""}`.trim();
+    if (/500\.001\.1001|being processed|still.*process/i.test(detail)) {
+      return { outcome: "PENDING", resultCode: null, description: detail.slice(0, 200) || "M-Pesa is still processing this request" };
+    }
+    return { outcome: "UNKNOWN", resultCode: null, description: (detail || `M-Pesa query failed (HTTP ${response.status})`).slice(0, 200) };
+  } catch (error) {
+    return { outcome: "UNKNOWN", resultCode: null, description: (error instanceof Error ? error.message : "M-Pesa query failed").slice(0, 200) };
+  }
 }
 
 
 /**
  * Initiates an automated M-Pesa B2C payout (e.g. daily owner earnings or driver allowances).
  */
-export async function initiateB2cDisbursement(input: {
-  phone: string;
-  amountMinor: number;
-  remarks: string;
-  occasion?: string;
-}) {
+export async function initiateB2cDisbursement(
+  credentials: MpesaCredentials,
+  input: { phone: string; amountMinor: number; remarks: string; occasion?: string }
+) {
   const normalizedPhone = normalizePhone(input.phone);
   const amountKes = Math.max(1, Math.floor(input.amountMinor / 100));
 
-  if (!isB2cConfigured()) {
-    throw new Error("M-Pesa B2C credentials, initiator name, security credential, and result/timeout URLs are required");
+  if (!hasB2cCapability(credentials)) {
+    throw new Error("This SACCO's M-Pesa B2C credentials, initiator name, security credential, and result/timeout URLs are required");
   }
 
-  const config = credentialsConfig();
-  const accessToken = await getMpesaAccessToken();
+  const accessToken = await getMpesaAccessToken(credentials);
 
   const payload = {
-    InitiatorName: env.MPESA_INITIATOR_NAME,
-    SecurityCredential: env.MPESA_SECURITY_CREDENTIAL,
+    InitiatorName: credentials.initiatorName,
+    SecurityCredential: credentials.securityCredential,
     CommandID: "BusinessPayment",
     Amount: amountKes,
-    PartyA: config.shortCode,
+    PartyA: credentials.shortCode,
     PartyB: normalizedPhone,
     Remarks: input.remarks.slice(0, 100),
-    QueueTimeOutURL: env.MPESA_B2C_QUEUE_TIMEOUT_URL,
-    ResultURL: env.MPESA_B2C_RESULT_URL,
+    QueueTimeOutURL: credentials.timeoutUrl,
+    ResultURL: credentials.resultUrl,
     Occasion: input.occasion ?? "Matatu Payout"
   };
 
-  const response = await mpesaFetch(`${baseUrl()}/mpesa/b2c/v1/paymentrequest`, {
+  const response = await mpesaFetch(`${baseUrl(credentials.environment)}/mpesa/b2c/v1/paymentrequest`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -157,11 +228,33 @@ export async function initiateB2cDisbursement(input: {
     OriginatorConversationID?: string;
     ResponseCode?: string;
     ResponseDescription?: string;
-  };
+  } & DarajaErrorBody;
 
-  if (!response.ok || body.ResponseCode !== "0") {
-    throw new Error(body.ResponseDescription ?? "M-Pesa B2C disbursement request failed");
-  }
+  if (!response.ok || body.ResponseCode !== "0") throw darajaFailure("M-Pesa B2C disbursement request failed", body);
 
+  return body;
+}
+
+/**
+ * Registers the SACCO's C2B validation and confirmation URLs with Daraja. Registration is scoped
+ * to one short code, so it must use the SACCO's own Daraja application.
+ */
+export async function registerC2bUrls(
+  credentials: MpesaCredentials,
+  urls: { validationUrl: string; confirmationUrl: string }
+) {
+  const accessToken = await getMpesaAccessToken(credentials);
+  const response = await mpesaFetch(`${baseUrl(credentials.environment)}/mpesa/c2b/v1/registerurl`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ShortCode: credentials.shortCode,
+      ResponseType: "Completed",
+      ConfirmationURL: urls.confirmationUrl,
+      ValidationURL: urls.validationUrl
+    })
+  });
+  const body = await response.json() as { ResponseCode?: string; ResponseDescription?: string } & DarajaErrorBody;
+  if (!response.ok || (body.ResponseCode && body.ResponseCode !== "0")) throw darajaFailure("M-Pesa C2B URL registration failed", body);
   return body;
 }

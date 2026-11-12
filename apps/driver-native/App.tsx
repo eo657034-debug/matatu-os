@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Linking,
   Modal,
   SafeAreaView,
@@ -24,6 +25,16 @@ import type {
   TripSummary,
   UserSummary
 } from "@matatu/shared-types";
+import {
+  clearDuty,
+  countQueued,
+  enqueueBreadcrumb,
+  flushQueue,
+  loadDuty,
+  purgeTripQueue,
+  saveDuty,
+  type DutyContext
+} from "./offlineQueue";
 
 const LOCATION_TASK_NAME = "matatu-background-location";
 const SESSION_TOKEN_KEY = "matatu-driver-session-token";
@@ -33,29 +44,21 @@ const SESSION_TOKEN_KEY = "matatu-driver-session-token";
 const apiUrl = process.env.EXPO_PUBLIC_API_URL ?? "http://10.0.2.2:8080";
 const api = new MatatuApiClient({ baseUrl: apiUrl });
 
-type DutyContext = { saccoId: string; tripId: string };
-
-// The background task is executed by the OS in a separate JS context, so the active
-// duty must be stashed in non-reactive module state rather than React state.
-let activeDuty: DutyContext | null = null;
-const pendingBreadcrumbs: Array<Parameters<MatatuApiClient["reportLocation"]>[2]> = [];
-
 function errorMessage(cause: unknown, fallback: string) {
   if (cause instanceof ApiClientError) return cause.message;
   if (cause instanceof Error) return cause.message;
   return fallback;
 }
 
-async function flushBreadcrumbs() {
-  if (!activeDuty || pendingBreadcrumbs.length === 0) return;
-  const batch = pendingBreadcrumbs.splice(0, pendingBreadcrumbs.length);
-  const { saccoId, tripId } = activeDuty;
-  try {
-    await api.reportLocationBatch(saccoId, tripId, batch);
-  } catch {
-    // Re-queue in order so no breadcrumb is lost while the vehicle is offline.
-    pendingBreadcrumbs.unshift(...batch);
-  }
+// The OS may run this task headlessly, in a fresh JS context with no in-memory
+// state. The duty and unsent points are therefore read from persistent storage.
+async function flushBreadcrumbs(duty: DutyContext) {
+  return flushQueue(duty.tripId, async items => {
+    const token = await SecureStore.getItemAsync(SESSION_TOKEN_KEY);
+    if (!token) throw new Error("No driver session is stored on this device.");
+    api.setToken(token);
+    await api.reportLocationBatch(duty.saccoId, duty.tripId, items);
+  });
 }
 
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
@@ -65,9 +68,11 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
   }
   const payload = data as { locations?: Location.LocationObject[] } | undefined;
   const latest = payload?.locations?.[0];
-  if (!latest || !activeDuty) return;
+  if (!latest) return;
+  const duty = await loadDuty();
+  if (!duty) return;
 
-  pendingBreadcrumbs.push({
+  await enqueueBreadcrumb(duty.tripId, {
     clientEventId: `${latest.timestamp}-${Math.random().toString(36).slice(2, 10)}`,
     latitude: latest.coords.latitude,
     longitude: latest.coords.longitude,
@@ -75,7 +80,7 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
     recordedAt: new Date(latest.timestamp).toISOString()
   });
 
-  await flushBreadcrumbs();
+  await flushBreadcrumbs(duty).catch(() => undefined);
 });
 
 export default function App() {
@@ -86,6 +91,7 @@ export default function App() {
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [activeTrip, setActiveTrip] = useState<TripSummary | null>(null);
   const [isTracking, setIsTracking] = useState(false);
+  const [queuedPoints, setQueuedPoints] = useState(0);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -152,6 +158,25 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", state => {
+      if (state !== "active") return;
+      void (async () => {
+        const duty = await loadDuty();
+        if (!duty) {
+          setQueuedPoints(0);
+          return;
+        }
+        try {
+          setQueuedPoints((await flushBreadcrumbs(duty)).remaining);
+        } catch {
+          setQueuedPoints(await countQueued(duty.tripId));
+        }
+      })();
+    });
+    return () => subscription.remove();
+  }, []);
+
   async function loadTrips(id: string) {
     try {
       const result = await api.trips(id);
@@ -161,8 +186,34 @@ export default function App() {
       if (current) {
         void loadManifest(id, current.id);
       }
+      await reconcileDuty(result);
     } catch (cause) {
       setStatusMsg(errorMessage(cause, "Unable to load assigned trips"));
+    }
+  }
+
+  // A duty survives app restarts. Resume reporting for a trip that is still
+  // running, or send and discard what is left once the trip has ended.
+  async function reconcileDuty(assigned: TripSummary[]) {
+    const duty = await loadDuty();
+    if (!duty) return;
+    const running = assigned.some(trip => trip.id === duty.tripId && trip.status === "IN_TRANSIT");
+    if (!running) {
+      await flushBreadcrumbs(duty).catch(() => undefined);
+      await purgeTripQueue(duty.tripId);
+      await clearDuty();
+      setQueuedPoints(0);
+      setIsTracking(false);
+      return;
+    }
+    const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME).catch(() => false);
+    const permission = await Location.getBackgroundPermissionsAsync().catch(() => null);
+    if (!started && permission?.status === "granted") await startLocationUpdates(duty);
+    setIsTracking(true);
+    try {
+      setQueuedPoints((await flushBreadcrumbs(duty)).remaining);
+    } catch {
+      setQueuedPoints(await countQueued(duty.tripId));
     }
   }
 
@@ -212,6 +263,22 @@ export default function App() {
     }
   }
 
+  async function startLocationUpdates(duty: DutyContext) {
+    await saveDuty(duty);
+    await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
+      accuracy: Location.Accuracy.High,
+      timeInterval: 15_000,
+      distanceInterval: 25,
+      pausesUpdatesAutomatically: false,
+      showsBackgroundLocationIndicator: true,
+      foregroundService: {
+        notificationTitle: "Matatu OS · Trip in progress",
+        notificationBody: "Reporting GPS to your SACCO dispatcher.",
+        notificationColor: "#10b981"
+      }
+    });
+  }
+
   async function startTracking(tripId: string) {
     const foreground = await Location.requestForegroundPermissionsAsync();
     if (foreground.status !== "granted") {
@@ -225,33 +292,32 @@ export default function App() {
       return false;
     }
 
-    activeDuty = { saccoId, tripId };
-    await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
-      accuracy: Location.Accuracy.High,
-      timeInterval: 15_000,
-      distanceInterval: 25,
-      pausesUpdatesAutomatically: false,
-      showsBackgroundLocationIndicator: true,
-      foregroundService: {
-        notificationTitle: "Matatu OS · Trip in progress",
-        notificationBody: "Reporting GPS to your SACCO dispatcher.",
-        notificationColor: "#10b981"
-      }
-    });
+    const duty: DutyContext = { saccoId, tripId };
+    await startLocationUpdates(duty);
     setIsTracking(true);
+    try {
+      setQueuedPoints((await flushBreadcrumbs(duty)).remaining);
+    } catch {
+      setQueuedPoints(await countQueued(tripId));
+    }
     return true;
   }
 
   async function stopTracking() {
-    activeDuty = null;
-    pendingBreadcrumbs.length = 0;
     try {
       const registered = await TaskManager.isTaskRegisteredAsync(LOCATION_TASK_NAME);
       if (registered) await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
     } catch (cause) {
       console.warn("[BackgroundGPS] could not stop updates:", errorMessage(cause, "unknown"));
     }
+    const duty = await loadDuty();
+    if (duty) {
+      await flushBreadcrumbs(duty).catch(() => undefined);
+      await purgeTripQueue(duty.tripId);
+    }
+    await clearDuty();
     setIsTracking(false);
+    setQueuedPoints(0);
   }
 
   async function changeStatus(trip: TripSummary, next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") {
@@ -383,6 +449,7 @@ export default function App() {
       <View style={isTracking ? styles.statusActive : styles.statusIdle}>
         <Text style={styles.statusText}>
           {isTracking ? "● Background GPS Active (Dispatcher Live)" : "○ GPS Standby"}
+          {queuedPoints > 0 ? ` · ${queuedPoints} point${queuedPoints === 1 ? "" : "s"} saved offline` : ""}
         </Text>
       </View>
 
@@ -508,7 +575,7 @@ export default function App() {
               />
               {boardingNotice ? <Text style={styles.noticeText}>{boardingNotice}</Text> : null}
               <TouchableOpacity
-                style={[styles.actionButton, styles.actionGo, { marginTop: 8 }]}
+                style={[styles.actionButton, styles.actionGo, { marginVertical: 8 }]}
                 onPress={() => void verifyBoardingCode()}
                 disabled={boardingBusy || !boardingCode.trim()}
               >
@@ -620,7 +687,7 @@ export default function App() {
 
               <Text style={styles.label}>Description</Text>
               <TextInput
-                style={[styles.input, { height: 80 }]}
+                style={[styles.input, { minHeight: 80 }]}
                 value={incidentDesc}
                 onChangeText={setIncidentDesc}
                 placeholder="Describe current status, location or assistance needed..."
@@ -631,7 +698,7 @@ export default function App() {
               {incidentNotice ? <Text style={styles.noticeText}>{incidentNotice}</Text> : null}
 
               <TouchableOpacity
-                style={[styles.actionButton, styles.actionStop, { marginTop: 12 }]}
+                style={[styles.actionButton, styles.actionStop, { marginVertical: 12 }]}
                 onPress={() => void submitIncident()}
                 disabled={incidentBusy || !incidentDesc.trim()}
               >
@@ -666,25 +733,25 @@ const styles = StyleSheet.create({
   subTitle: { color: "#fafafa", fontSize: 16, fontWeight: "700", marginBottom: 4 },
   headerTitle: { color: "#fafafa", fontSize: 20, fontWeight: "700" },
   muted: { color: "#a1a1aa", fontSize: 13 },
-  label: { color: "#e4e4e7", fontSize: 12, fontWeight: "600", marginTop: 8 },
-  input: { backgroundColor: "#18181b", color: "#fafafa", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", fontSize: 15 },
+  label: { color: "#e4e4e7", fontSize: 12, fontWeight: "600", marginVertical: 8 },
+  input: { backgroundColor: "#18181b", color: "#fafafa", padding: 12, borderRadius: 8, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", fontSize: 15 },
   error: { color: "#f87171", fontSize: 13, marginHorizontal: 16 },
-  primaryButton: { backgroundColor: "#fafafa", padding: 14, borderRadius: 8, alignItems: "center", marginTop: 16 },
+  primaryButton: { backgroundColor: "#fafafa", padding: 14, borderRadius: 8, alignItems: "center", marginVertical: 16 },
   primaryButtonText: { color: "#09090b", fontWeight: "700", fontSize: 16 },
-  header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingTop: 8 },
-  ghostButton: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: "#27272a" },
+  header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingVertical: 8 },
+  ghostButton: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a" },
   ghostButtonText: { color: "#e4e4e7", fontSize: 12 },
-  statusActive: { backgroundColor: "rgba(16, 185, 129, 0.12)", borderWidth: 1, borderColor: "#10b981", padding: 10, borderRadius: 8, marginHorizontal: 16, marginTop: 8 },
-  statusIdle: { backgroundColor: "#18181b", borderWidth: 1, borderColor: "#27272a", padding: 10, borderRadius: 8, marginHorizontal: 16, marginTop: 8 },
+  statusActive: { backgroundColor: "rgba(16, 185, 129, 0.12)", borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#10b981", padding: 10, borderRadius: 8, marginHorizontal: 16, marginVertical: 8 },
+  statusIdle: { backgroundColor: "#18181b", borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", padding: 10, borderRadius: 8, marginHorizontal: 16, marginVertical: 8 },
   statusText: { color: "#e4e4e7", fontSize: 13, fontWeight: "600", textAlign: "center" },
-  tabBar: { flexDirection: "row", marginHorizontal: 16, marginTop: 10, backgroundColor: "#18181b", borderRadius: 8, padding: 4, gap: 4 },
+  tabBar: { flexDirection: "row", marginHorizontal: 16, marginVertical: 10, backgroundColor: "#18181b", borderRadius: 8, padding: 4, gap: 4 },
   tabButton: { flex: 1, paddingVertical: 8, alignItems: "center", borderRadius: 6 },
   tabButtonActive: { backgroundColor: "#27272a" },
   tabText: { color: "#a1a1aa", fontSize: 12, fontWeight: "600" },
   tabTextActive: { color: "#fafafa" },
   tabContent: { gap: 10 },
   sectionTitle: { color: "#fafafa", fontSize: 18, fontWeight: "700" },
-  tripCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 10, borderWidth: 1, borderColor: "#27272a", gap: 6 },
+  tripCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 10, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", gap: 6 },
   tripCardSelected: { borderColor: "#10b981" },
   tripHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   tripId: { color: "#fafafa", fontWeight: "700", fontSize: 15 },
@@ -692,28 +759,28 @@ const styles = StyleSheet.create({
   badgeSuccess: { backgroundColor: "rgba(16, 185, 129, 0.2)" },
   badgePending: { backgroundColor: "rgba(245, 158, 11, 0.2)" },
   badgeText: { color: "#10b981", fontSize: 11, fontWeight: "700" },
-  actionRow: { marginTop: 8 },
+  actionRow: { marginVertical: 8 },
   actionButton: { backgroundColor: "#27272a", padding: 12, borderRadius: 6, alignItems: "center" },
   actionGo: { backgroundColor: "#10b981" },
   actionStop: { backgroundColor: "#dc2626" },
   actionButtonText: { color: "#fafafa", fontWeight: "700", fontSize: 14 },
-  verifyCard: { backgroundColor: "#18181b", padding: 14, borderRadius: 10, borderWidth: 1, borderColor: "#27272a", gap: 8 },
+  verifyCard: { backgroundColor: "#18181b", padding: 14, borderRadius: 10, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", gap: 8 },
   noticeText: { color: "#10b981", fontSize: 13, fontWeight: "600" },
   manifestSummary: { flexDirection: "row", justifyContent: "space-around", backgroundColor: "#18181b", padding: 10, borderRadius: 8 },
   summaryItem: { color: "#fafafa", fontSize: 13, fontWeight: "600" },
-  passengerCard: { backgroundColor: "#18181b", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", gap: 4 },
+  passengerCard: { backgroundColor: "#18181b", padding: 12, borderRadius: 8, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", gap: 4 },
   passengerName: { color: "#fafafa", fontWeight: "700", fontSize: 14 },
   ratingHero: { backgroundColor: "#18181b", padding: 20, borderRadius: 10, alignItems: "center", gap: 6 },
   ratingBigNumber: { color: "#eab308", fontSize: 36, fontWeight: "800" },
-  feedbackCard: { backgroundColor: "#18181b", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#27272a", gap: 4 },
+  feedbackCard: { backgroundColor: "#18181b", padding: 12, borderRadius: 8, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", gap: 4 },
   stars: { color: "#eab308", fontSize: 14 },
   comment: { color: "#fafafa", fontStyle: "italic", fontSize: 14 },
-  incidentCard: { backgroundColor: "#18181b", padding: 14, borderRadius: 10, borderWidth: 1, borderColor: "#27272a", gap: 8 },
+  incidentCard: { backgroundColor: "#18181b", padding: 14, borderRadius: 10, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a", gap: 8 },
   categoryRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  categoryPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: "#27272a" },
+  categoryPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#27272a" },
   categoryPillActive: { borderColor: "#10b981", backgroundColor: "rgba(16, 185, 129, 0.15)" },
   categoryText: { color: "#a1a1aa", fontSize: 11, fontWeight: "600" },
   categoryTextActive: { color: "#10b981" },
-  supportCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 12, borderWidth: 1, borderColor: "#3f3f46", gap: 8, marginTop: 12 },
-  settingsButton: { alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: "#52525b" }
+  supportCard: { backgroundColor: "#18181b", padding: 16, borderRadius: 12, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#3f3f46", gap: 8, marginVertical: 12 },
+  settingsButton: { alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#52525b" }
 });

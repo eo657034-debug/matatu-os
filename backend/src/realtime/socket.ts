@@ -9,7 +9,7 @@ let realtimeServer: Server | undefined;
 
 export function createRealtimeServer(httpServer: HttpServer) {
   const allowedOrigins = [
-    env.WEB_ORIGIN,
+    ...env.WEB_ORIGINS,
     ...(env.NODE_ENV === "development"
     ? [3000, 3001, 3002, 3003, 5173, 5174, 5175, 5176].flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`])
       : [])

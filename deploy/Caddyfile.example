@@ -1,0 +1,98 @@
+# Matatu OS production Caddyfile.
+#
+# Replace every example hostname with your own before use. Caddy provisions
+# Let's Encrypt certificates automatically once DNS points at this host.
+#
+# Layout:
+#   admin.example.com     SACCO Admin (apps/admin/dist)
+#   creator.example.com   Creator console (apps/creator/dist)
+#   driver.example.com    Crew/driver app (apps/driver/dist)
+#   ride.example.com      Passenger app (apps/passenger/dist)
+#   api.example.com       Node API on 127.0.0.1:8080
+#
+# The API environment must list these exact origins:
+#   WEB_ORIGIN=https://admin.example.com
+#   ADDITIONAL_WEB_ORIGINS=https://creator.example.com,https://driver.example.com,https://ride.example.com
+
+{
+	email ops@example.com
+}
+
+# Shared response headers for every public site. A strict CSP is safe because
+# the apps ship external scripts only; React inline style attributes still need
+# 'unsafe-inline' for style.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), payment=(self), geolocation=(self)"
+		Cross-Origin-Opener-Policy "same-origin"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+}
+
+# Honest caching: hashed build assets are immutable, the shell and worker are not.
+(app_cache) {
+	header /assets/* Cache-Control "public, max-age=31536000, immutable"
+	header /icons/* Cache-Control "public, max-age=604800"
+	header /manifest.webmanifest Cache-Control "no-cache"
+	header /sw.js Cache-Control "no-cache"
+	header /index.html Cache-Control "no-cache"
+	header /offline.html Cache-Control "public, max-age=300"
+}
+
+api.example.com {
+	encode zstd gzip
+	import security_headers
+	header Cache-Control "no-store"
+
+	log {
+		output file /var/log/caddy/api-access.log
+		format json
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Caddy appends X-Forwarded-For itself; make the client address and
+		# scheme explicit for Express when TRUST_PROXY=true.
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+admin.example.com {
+	root * /srv/matatu-os/apps/admin/dist
+	encode zstd gzip
+	import security_headers
+	import app_cache
+	try_files {path} /index.html
+	file_server
+}
+
+creator.example.com {
+	root * /srv/matatu-os/apps/creator/dist
+	encode zstd gzip
+	import security_headers
+	import app_cache
+	try_files {path} /index.html
+	file_server
+}
+
+driver.example.com {
+	root * /srv/matatu-os/apps/driver/dist
+	encode zstd gzip
+	import security_headers
+	import app_cache
+	try_files {path} /index.html
+	file_server
+}
+
+ride.example.com {
+	root * /srv/matatu-os/apps/passenger/dist
+	encode zstd gzip
+	import security_headers
+	import app_cache
+	try_files {path} /index.html
+	file_server
+}

@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import type { HelmetOptions } from "helmet";
 
 /**
@@ -42,6 +43,29 @@ export const securityHeaders: HelmetOptions = {
   xssFilter: true
 };
 
+type SerializableRequest = IncomingMessage & {
+  id?: string | number | (() => string | number);
+  originalUrl?: string;
+};
+
+/**
+ * pino-http's default request serializer keeps `originalUrl` and the parsed
+ * query. Daraja callback URLs carry the callback token in the query string, so
+ * logging the full URL would hand anyone with log access the ability to forge
+ * payment callbacks. Keep the path for correlation and drop the query entirely.
+ */
+export function safeRequestSerializer(req: SerializableRequest) {
+  const rawUrl = req.originalUrl ?? req.url ?? "";
+  return {
+    id: typeof req.id === "function" ? req.id() : req.id,
+    method: req.method,
+    url: rawUrl.split("?")[0],
+    headers: req.headers,
+    remoteAddress: req.socket?.remoteAddress,
+    remotePort: req.socket?.remotePort
+  };
+}
+
 // Redact everything that could be a credential or PII secret from structured
 // logs. pino-http serialises request headers, so authorization/cookie must be
 // censored; token/password/phone/callback-secret body fields are covered for any
@@ -58,9 +82,32 @@ export const logRedaction = {
     "req.body.refreshToken",
     "req.body.accessToken",
     "req.body.pin",
+    "req.body.code",
+    "req.body.secret",
     "req.body.consumerSecret",
     "req.body.passkey",
     "req.body.securityCredential"
   ],
   censor: "[redacted]"
 };
+
+// A caller may supply X-Request-Id for cross-service traces. Anything outside
+// this shape (newlines, huge values) would end up in every log line, so it is
+// replaced with a generated id instead.
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{8,64}$/;
+
+/**
+ * Daraja posts payment callbacks from a small pool of Safaricom addresses. They
+ * authenticate with their own callback token and are idempotent by provider
+ * event ID, so they must not compete with passenger traffic for the per-client
+ * global budget; a busy SACCO would otherwise start dropping settlements.
+ */
+export function isProviderCallbackPath(path: string): boolean {
+  return path === "/api/v1/subscriptions/mpesa/callback"
+    || /^\/api\/(?:v1|creator|admin|driver|passenger)\/payments\/mpesa(?:\/|$)/.test(path);
+}
+
+/** Liveness/readiness probes are polled by the proxy and monitoring. */
+export function isHealthProbePath(path: string): boolean {
+  return /^\/api\/(?:v1|creator|admin|driver|passenger)\/health\/(?:live|ready)$/.test(path);
+}

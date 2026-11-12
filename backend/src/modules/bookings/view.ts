@@ -2,7 +2,7 @@ import type { BookingDetail, BookingRefundSummary } from "@matatu/shared-types";
 import { issueBoardingToken } from "./boardingPass.js";
 
 export const bookingDetailInclude = {
-  trip: { select: { id: true, saccoId: true, status: true, scheduledAt: true, route: { select: { id: true, name: true, origin: true, destination: true } }, vehicle: { select: { fleetNumber: true, plateNumber: true } } } },
+  trip: { select: { id: true, saccoId: true, status: true, scheduledAt: true, route: { select: { id: true, name: true, origin: true, destination: true, stages: { select: { id: true, name: true, sequence: true }, orderBy: { sequence: "asc" as const } } } }, vehicle: { select: { fleetNumber: true, plateNumber: true } } } },
   assignedSeats: { orderBy: { seatNumber: "asc" as const } },
   boardingPass: true,
   rating: { select: { stars: true, createdAt: true } },

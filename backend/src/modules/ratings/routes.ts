@@ -73,7 +73,7 @@ ratingsRouter.get("/", authenticate, requireSaccoMembership, requireRoles("CREAT
 });
 
 // Driver view: the authenticated driver's own ratings plus their aggregate.
-ratingsRouter.get("/mine", authenticate, requireRoles("DRIVER"), async (req: AuthenticatedRequest, res, next) => {
+ratingsRouter.get("/mine", authenticate, requireRoles("DRIVER", "RELIEF_DRIVER"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     if (!saccoId || !req.auth) throw new HttpError(400, "SACCO ID and authentication are required", "SACCO_ID_REQUIRED");

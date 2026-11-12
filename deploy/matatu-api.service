@@ -1,0 +1,40 @@
+# Example systemd unit for the Matatu OS API.
+# Install to /etc/systemd/system/matatu-api.service and adjust paths/users.
+
+[Unit]
+Description=Matatu OS API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=matatu
+Group=matatu
+WorkingDirectory=/srv/matatu-os
+# 0600, owned by root:matatu. Never commit this file; keep secrets in a
+# managed secret store and render it at deploy time.
+EnvironmentFile=/etc/matatu-os/api.env
+ExecStart=/usr/bin/env corepack pnpm --filter @matatu/api start
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+# Corepack downloads the pnpm version pinned in package.json into COREPACK_HOME
+# on first start. StateDirectory makes that path writable for the service user.
+Environment=COREPACK_HOME=/var/lib/matatu-os/corepack
+StateDirectory=matatu-os
+StateDirectoryMode=0750
+# The process handles SIGTERM by stopping the expiry, outbox, settlement and
+# maintenance workers, closing sockets, and disconnecting Prisma; it force-exits
+# after a 20-second deadline. Give systemd time to see the clean exit.
+KillSignal=SIGTERM
+
+# Hardening. The Node process only needs to listen on loopback behind Caddy.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/matatu-os
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

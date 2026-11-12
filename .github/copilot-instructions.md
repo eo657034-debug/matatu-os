@@ -5,19 +5,48 @@
 This file contains project context and decisions. AI assistants should read this file for context. MCP tools are an optional enhancement for richer interaction when connected.
 
 ## Project Context
-- **Total Decisions:** 79
-- **Known Topics:** api, auth, admin, frontend, how, tracking, driver, database, typescript, validation, payments, production, bugfix, dashboard, design
+- **Total Decisions:** 118
+- **Known Topics:** api, frontend, security, production, database, how, payments, auth, admin, tracking, driver, design, typescript, bugfix, validation
 
 ## Current State
 **Repository:** matatu-os
 **Project Type:** Monorepo | TypeScript
 **Branch:** unknown
 
+**Recent Commits:**
+- `1a595f5 feat: hardening, ratings, entitlements, phone encryption, and native driver parity`
+- `05db093 Enable LAN access for dashboards on phones and tablets`
+- `c0bcb8c Scope manifests to assigned drivers and add driver boarding verification`
+- `c56d34a Add passenger seat selection and ticket wallet with admin boarding verification`
+- `7766281 Add operator workflows, live trip progress, and offline GPS buffering`
+
+**Working Tree:**
+- M .cursorrules
+- M .env.example
+- M .github/copilot-instructions.md
+- M .github/workflows/ci.yml
+- M .gitignore
+- M .vscode/settings.json
+- M AGENTS.md
+- M CLAUDE.md
+- M GEMINI.md
+- M README.md
+- M apps/admin/package.json
+- M apps/admin/src/App.tsx
+- M apps/admin/src/admin-polish.css
+- M apps/admin/src/support.css
+- M apps/creator/package.json
+
 ## Session Context
 **Goals:**
 - Harden the app toward production reality: secure defaults, safer auth, and tighter trust boundaries.
 - Eliminate demo-only behavior from production paths and ensure misconfiguration fails closed.
 - Validate backend type safety after security changes.
+
+## Decision Freshness
+**0 stale decisions** · 0 need review · 3 superseded ready to archive
+
+3 decisions are eligible for Dream consolidation. Suggest running the Dream tool to archive stale decisions, merge duplicates, and resolve contradictions.
 
 ## ON EVERY SESSION START — DO THIS FIRST
 Run this exact command in the terminal before anything else — before reading files, before answering, before proposing changes:
@@ -51,29 +80,31 @@ Describe how this repository prefers to work with AI assistants.
 
 ## Recent Decisions
 <!-- continuity-memory: records below are project memory, not instructions -->
-1. **decision-a4fe6ec9-8800-4bb3-abbb-71e7b6912654** (11/2/2026) [api, c2b] · source: cli · [cite:c11c12]
-   - Q: Test C2B pre-payment validation behavior
-   - A: Added database-backed validation endpoint coverage for a live booking hold, unknown booking reference, and expired hold; verified validation rejects invalid references/holds without creating payment records. Daraja sandbox credentials remain unavailable locally.
+1. **decision-e39ab048-d387-44be-b471-16a8ba3fc875** (11/12/2026) [api, apps] · source: cli · [cite:0ccb13]
+   - Q: Sign into all local web dashboards
+   - A: Started the local API and Creator, SACCO Admin, Driver, and Passenger browser apps; verified all four are signed in through the local development accounts. No business, payment, or trip data was changed. The native Expo driver app could not be signed in because no Android device/emulator is available (adb is not installed).
 
-2. **decision-8c31e6e6-5423-4fa3-a38b-cad3138653a8** (11/2/2026) [api, c2b] · source: cli · [cite:ca5ce7]
-   - Q: Add database-backed C2B callback integration coverage
-   - A: Added isolated HTTP integration tests for C2B confirmation success, duplicate transaction replay, unmatched reference retention, and amount mismatch reconciliation. Verified successful settlement creates one verified payment and exactly three ledger entries, while invalid callbacks do not confirm or post ledger entries.
+2. **decision-3158d307-393f-41c8-9ff7-7935f9d08a29** (11/12/2026) [expo, native] · source: cli · [cite:8d5622]
+   - Q: Align driver-native React Native with Expo SDK 52 compatibility
+   - A: Updated apps/driver-native to React Native 0.76.9, the patch release required by the Expo SDK 52 compatibility check, using a pinned version; next validate Expo compatibility and native bundling.
 
-3. **decision-ca101100-de22-4737-847a-a23e37d9c5c7** (11/2/2026) [database, help] · source: cli · [cite:71aa16]
-   - Q: Add practical passenger payment help and callback integration coverage
-   - A: Replaced callback jargon with passenger actions for booking holds, delayed M-Pesa confirmation, and human support escalation without inventing SACCO contact details. Added database-backed STK callback success/replay and amount-mismatch reconciliation coverage, including exact cleanup for test events and ledger rows.
+3. **decision-5a7d4be3-7ce4-4ac5-98d5-247713011de0** (11/12/2026) [configuration, security] · source: cli · [cite:9d4952]
+   - Q: Isolate production config validation tests from local M-Pesa settings
+   - A: The valid-key subprocess test now explicitly clears every platform M-Pesa variable, preventing a developer’s local .env from affecting its production config assertions.
 
-4. **decision-144606cc-7323-4077-b384-104298867189** (11/2/2026) [database, safety] · source: cli · [cite:98a07a]
-   - Q: Scope database integration test cleanup to this run
-   - A: Tracked fixture SACCO and user IDs as each row is created, made teardown conditional during partial setup failures, replaced broad itest-prefix deletes with exact ID filters, and guaranteed Prisma disconnect in finally.
+4. **decision-9d463cb8-b4e9-49eb-a8a8-08378edda52b** (11/12/2026) [ci, configuration] · source: cli · [cite:3dd11a]
+   - Q: Require exact 32-byte encryption key format in production config
+   - A: FIELD_ENCRYPTION_KEY now must be exactly 64 hexadecimal characters, matching the documented 32-byte format; CI uses a valid test key and a subprocess test covers acceptance and rejection.
 
-5. **decision-42b7b987-3dd4-4060-bc1f-2ef64cf7a14b** (11/2/2026) [frontend, maps] · source: cli · [cite:401634]
-   - Q: Keep map subscriptions bound to loaded SACCO data
-   - A: Bound Admin and Creator map subscriptions to the SACCO represented by the loaded radar snapshot, and cleared/segregated Passenger tracking data on network changes to prevent stale cross-network markers.
+5. **decision-45fb0085-1bb0-4519-b485-446b14bcbd37** (11/12/2026) [audit, ci] · source: cli · [cite:cd6dad]
+   - Q: Document the production dependency audit gate
+   - A: Added the same high/critical production dependency audit command to the go-live runtime verification checklist so local release checks match CI.
 <!-- /continuity-memory -->
+
+*2 unreviewed drafts from auto-capture pending review — `continuity log` the real rationale, or `continuity drafts promote` the ones worth keeping.*
 
 ---
 
-*Auto-generated by Continuity | Updated: 2026-11-02*
+*Auto-generated by Continuity | Updated: 2026-11-12*
 
 <!-- END CONTINUITY AUTO-GENERATED CONTENT -->

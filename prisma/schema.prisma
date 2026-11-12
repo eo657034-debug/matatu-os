@@ -12,6 +12,9 @@ enum UserRole {
   SACCO_ADMIN
   DISPATCHER
   CONDUCTOR
+  TURNBOY
+  INSPECTOR
+  RELIEF_DRIVER
   DRIVER
   PASSENGER
 }
@@ -26,6 +29,18 @@ enum MembershipStatus {
 enum SaccoPlan {
   BASIC
   PREMIUM
+}
+
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum SubscriptionSource {
+  MPESA
+  MANUAL
 }
 
 enum TripStatus {
@@ -92,8 +107,15 @@ model User {
   bookings     Booking[]
   auditEvents  AuditEvent[]
   incidents    IncidentReport[]
-  payouts      Payout[]
+  payouts      Payout[]         @relation("PayoutRequester")
+  payoutApprovals Payout[]      @relation("PayoutApprover")
   ratingsGiven DriverRating[]
+  mfaFactors   MfaFactor[]
+  mfaRecoveryCodes MfaRecoveryCode[]
+  stepUpGrants StepUpGrant[]
+  staffInvites StaffInvite[]
+  vehicleChecks VehicleCheck[]
+  vehicleServices VehicleServiceRecord[]
 }
 
 model Session {
@@ -126,6 +148,90 @@ model Sacco {
   incidents     IncidentReport[]
   payouts       Payout[]
   driverRatings DriverRating[]
+  staffInvites  StaffInvite[]
+  mpesaAccount  SaccoMpesaAccount?
+  vehicleChecks VehicleCheck[]
+  vehicleServices VehicleServiceRecord[]
+  subscriptions Subscription[]
+  fleetSnapshots FleetSnapshot[]
+}
+
+/// One paid or granted Premium term. A SACCO's plan is PREMIUM while it has an ACTIVE row whose
+/// expiresAt is in the future; the expiry sweep downgrades to BASIC when the last one lapses.
+/// MPESA rows start PENDING and become ACTIVE from the verified platform callback. MANUAL rows
+/// are created already ACTIVE by a platform CREATOR. `phone` is an encrypted envelope at rest.
+model Subscription {
+  id                String             @id @default(cuid())
+  saccoId           String
+  status            SubscriptionStatus @default(PENDING)
+  source            SubscriptionSource
+  plan              SaccoPlan          @default(PREMIUM)
+  vehiclePeak       Int
+  amountMinor       Int
+  currency          String             @default("KES")
+  termDays          Int                @default(30)
+  phone             String?
+  idempotencyKey    String             @unique
+  checkoutRequestId String?            @unique
+  merchantRequestId String?
+  providerRef       String?            @unique
+  failureReason     String?
+  startsAt          DateTime?
+  expiresAt         DateTime?
+  createdById       String?
+  grantedById       String?
+  note              String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  sacco             Sacco              @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+
+  @@index([saccoId, status])
+  @@index([status, expiresAt])
+  @@index([saccoId, createdAt])
+}
+
+/// Daily high-water mark of a SACCO's active vehicle count. The monthly price is the highest
+/// snapshot in the trailing 30 days, so adding vehicles mid-month raises the next renewal even if
+/// some are later retired.
+model FleetSnapshot {
+  id             String   @id @default(cuid())
+  saccoId        String
+  day            DateTime @db.Date
+  activeVehicles Int
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  sacco          Sacco    @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+
+  @@unique([saccoId, day])
+  @@index([saccoId, day])
+}
+
+/// One SACCO's own Daraja application. Credentials are AES-GCM envelopes at rest; the callback
+/// token is stored both encrypted (so the tenant's URLs can be rebuilt) and as a SHA-256 digest
+/// used for constant-time callback comparison.
+model SaccoMpesaAccount {
+  id                    String    @id @default(cuid())
+  saccoId               String    @unique
+  environment           String    @default("sandbox")
+  shortCode             String    @unique
+  shortCodeType         String    @default("PAYBILL")
+  consumerKeyEnc        String
+  consumerSecretEnc     String
+  passkeyEnc            String?
+  initiatorName         String?
+  securityCredentialEnc String?
+  callbackTokenEnc      String
+  callbackTokenHash     String
+  state                 String    @default("ACTIVE")
+  verifiedAt            DateTime?
+  verificationError     String?
+  createdById           String?
+  updatedById           String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  sacco                 Sacco     @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+
+  @@index([state])
 }
 
 model Membership {
@@ -139,6 +245,54 @@ model Membership {
 
   @@unique([userId, saccoId])
   @@index([saccoId, status])
+}
+
+model StaffInvite {
+  id          String    @id @default(cuid())
+  saccoId     String
+  role        UserRole
+  phoneEnc    String
+  phoneHash   String
+  displayName String
+  licenseNo   String?
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  invitedById String?
+  createdAt   DateTime  @default(now())
+
+  sacco     Sacco @relation(fields: [saccoId], references: [id], onDelete: Cascade)
+  invitedBy User? @relation(fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([saccoId, acceptedAt, revokedAt])
+  @@index([phoneHash])
+}
+
+enum OutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+/// Durable delivery queue for outbound notifications. The recipient and body are encrypted
+/// because messages can contain invite codes and phone numbers; the worker never logs either.
+model OutboxMessage {
+  id            String       @id @default(cuid())
+  kind          String       @default("SMS")
+  dedupeKey     String?      @unique
+  recipientEnc  String
+  payloadEnc    String
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now())
+  lastError     String?
+  sentAt        DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([createdAt])
 }
 
 model Driver {
@@ -162,11 +316,17 @@ model Vehicle {
   modelName    String?
   ownerId      String?
   active       Boolean          @default(true)
+  odometerKm   Int?
+  lastServiceAt DateTime?
+  serviceDueAt DateTime?
+  serviceDueKm Int?
   sacco        Sacco            @relation(fields: [saccoId], references: [id])
   owner        VehicleOwner?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   assignments  VehicleDriver[]
   trips        Trip[]
   incidents    IncidentReport[]
+  checks       VehicleCheck[]
+  serviceRecords VehicleServiceRecord[]
 
   @@unique([saccoId, fleetNumber])
   @@unique([saccoId, plateNumber])
@@ -252,6 +412,7 @@ model Trip {
   locations   TripLocation[]
   incidents   IncidentReport[]
   ratings     DriverRating[]
+  checks      VehicleCheck[]
 
   @@index([saccoId, status, scheduledAt])
 }
@@ -371,6 +532,7 @@ model Payment {
   ledgerEntries     FinancialLedgerEntry[]
 
   @@index([bookingId, status])
+  @@index([status, createdAt])
 }
 
 model PaymentEvent {
@@ -384,6 +546,7 @@ model PaymentEvent {
   payment         Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
 
   @@index([paymentId, receivedAt])
+  @@index([provider, eventType, receivedAt])
 }
 
 enum IncidentSeverity {
@@ -432,6 +595,9 @@ model Payout {
   remarks                  String
   status                   PayoutStatus          @default(PENDING)
   idempotencyKey           String                @unique
+  approvalRequired         Boolean               @default(false)
+  approvedById             String?
+  approvedAt               DateTime?
   conversationId           String?               @unique
   originatorConversationId String?               @unique
   providerRef              String?               @unique
@@ -442,7 +608,8 @@ model Payout {
   createdAt                DateTime              @default(now())
   updatedAt                DateTime              @updatedAt
   sacco                    Sacco                 @relation(fields: [saccoId], references: [id], onDelete: Cascade)
-  requestedBy              User?                 @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  requestedBy              User?                 @relation("PayoutRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  approvedBy               User?                 @relation("PayoutApprover", fields: [approvedById], references: [id], onDelete: SetNull)
   ledgerEntry              FinancialLedgerEntry?
 
   @@index([saccoId, status, requestedAt])
@@ -489,6 +656,9 @@ model FinancialLedgerEntry {
   payout        Payout?           @relation(fields: [payoutId], references: [id], onDelete: SetNull)
 
   @@index([saccoId, accountType, createdAt])
+  // One split line per account per payment. Replayed callbacks can never
+  // double-credit an owner or the SACCO.
+  @@unique([paymentId, accountType])
 }
 
 model IncidentReport {
@@ -510,8 +680,56 @@ model IncidentReport {
   trip        Trip?            @relation(fields: [tripId], references: [id], onDelete: SetNull)
   vehicle     Vehicle?         @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
   reporter    User?            @relation(fields: [reporterId], references: [id], onDelete: SetNull)
+  vehicleCheck VehicleCheck?
 
   @@index([saccoId, status, severity])
+}
+
+/// Pre-trip inspection submitted by crew. Failed items or a written defect
+/// create an IncidentReport so the same report reaches the manager queue;
+/// the checklist itself stays immutable as evidence of what was checked.
+model VehicleCheck {
+  id          String           @id @default(cuid())
+  saccoId     String
+  vehicleId   String
+  tripId      String?
+  reporterId  String
+  odometerKm  Int?
+  items       Json
+  defects     String?
+  severity    IncidentSeverity?
+  incidentId  String?          @unique
+  createdAt   DateTime         @default(now())
+  sacco       Sacco            @relation(fields: [saccoId], references: [id])
+  vehicle     Vehicle          @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  trip        Trip?            @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  reporter    User             @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+  incident    IncidentReport?  @relation(fields: [incidentId], references: [id], onDelete: SetNull)
+
+  @@index([saccoId, createdAt])
+  @@index([vehicleId, createdAt])
+}
+
+/// Service and repair history recorded by the SACCO manager. Cost is kept
+/// manager-only; crew see vehicle service dates and mileage, not spend.
+model VehicleServiceRecord {
+  id           String    @id @default(cuid())
+  saccoId      String
+  vehicleId    String
+  type         String
+  description  String
+  costMinor    Int?
+  currency     String    @default("KES")
+  odometerKm   Int?
+  servicedAt   DateTime
+  recordedById String?
+  createdAt    DateTime  @default(now())
+  sacco        Sacco     @relation(fields: [saccoId], references: [id])
+  vehicle      Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  recordedBy   User?     @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([saccoId, servicedAt])
+  @@index([vehicleId, servicedAt])
 }
 
 model AuditEvent {
@@ -545,4 +763,82 @@ model DriverRating {
 
   @@index([driverId, createdAt])
   @@index([saccoId, createdAt])
+}
+
+enum MfaType {
+  TOTP
+}
+
+model MfaFactor {
+  id           String    @id @default(cuid())
+  userId       String
+  type         MfaType   @default(TOTP)
+  // TOTP shared secret encrypted with the same AES-256-GCM field crypto as
+  // User.phone. Never stored or logged in plaintext.
+  secretEnc    String
+  verified     Boolean   @default(false)
+  confirmedAt  DateTime?
+  // Replay protection: the last accepted TOTP time window.
+  lastUsedStep BigInt?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+}
+
+model StepUpGrant {
+  id         String    @id @default(cuid())
+  userId     String
+  scope      String
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, scope, expiresAt])
+}
+
+model MfaRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  // SHA-256 of the normalized code. Plaintext codes are shown once at
+  // generation time and never persisted or logged.
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, codeHash])
+  @@index([userId, usedAt])
+}
+
+model RateLimitBucket {
+  id        String   @id @default(cuid())
+  // Limiter name ("login", "refresh", ...). Keeps counters from different
+  // limiters from ever sharing a key on the same route.
+  scope     String
+  // SHA-256 of the client key so raw IP addresses and phone numbers never
+  // sit in the rate-limit table.
+  keyHash   String
+  hits      Int      @default(0)
+  resetAt   DateTime
+  updatedAt DateTime @updatedAt
+
+  @@unique([scope, keyHash])
+  @@index([resetAt])
+}
+
+model AuthLockout {
+  id          String    @id @default(cuid())
+  scope       String
+  // SHA-256 of the lockout key (IP:normalized-phone for login, factor id for
+  // MFA) so identities are not stored in the clear.
+  keyHash     String
+  failures    Int       @default(0)
+  lockedUntil DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([scope, keyHash])
+  @@index([lockedUntil])
 }

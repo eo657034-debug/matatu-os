@@ -11,7 +11,18 @@
   }
 }
 
+@media (min-width: 761px) and (max-width: 900px) {
+  .topbar-tools {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 540px) {
+  .main .card-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
   /* Give wide tables a readable floor so they swipe sideways instead of crushing. */
   .data-table {
     min-width: 620px;

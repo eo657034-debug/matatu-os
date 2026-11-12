@@ -11,7 +11,8 @@ function constantTimeEquals(a: string, b: string): boolean {
 export function isMpesaCallbackAuthorized(
   expectedToken: string | undefined,
   authorizationHeader: string | undefined,
-  callbackTokenHeader: string | undefined
+  callbackTokenHeader: string | undefined,
+  queryToken?: unknown
 ): boolean {
   // When no callback token is configured the shared secret is not in use
   // (development/test). Production config validation requires the token, so
@@ -19,7 +20,10 @@ export function isMpesaCallbackAuthorized(
   if (!expectedToken) return true;
   const authorizationToken = authorizationHeader?.replace(/^Bearer\s+/i, "");
   if (authorizationToken && constantTimeEquals(authorizationToken, expectedToken)) return true;
-  return Boolean(callbackTokenHeader) && constantTimeEquals(callbackTokenHeader as string, expectedToken);
+  if (callbackTokenHeader && constantTimeEquals(callbackTokenHeader, expectedToken)) return true;
+  // Daraja cannot send custom headers. A secret query parameter on the
+  // registered callback URL is the supported way to authenticate its calls.
+  return typeof queryToken === "string" && queryToken.length > 0 && constantTimeEquals(queryToken, expectedToken);
 }
 
 export function isC2bConfirmationValid(input: {

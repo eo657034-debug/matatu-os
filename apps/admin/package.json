@@ -5,15 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build",
+    "build": "tsc -p tsconfig.json && node ../../scripts/build-web-app.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@matatu/api-client": "workspace:*",
     "@matatu/maps": "workspace:*",
     "@matatu/shared-types": "workspace:*",
+    "qrcode.react": "^4.2.0",
     "react": "^19.1.1",
-    "react-dom": "^19.1.1"
+    "react-dom": "^19.1.1",
+    "@matatu/ui": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.1.13",

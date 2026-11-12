@@ -5,6 +5,7 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "jsx": "react-native",
+    "ignoreDeprecations": "5.0",
     "types": [
       "react",
       "react-native"

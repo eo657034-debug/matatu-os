@@ -17,8 +17,10 @@ const prefix = `itest-bp-${randomUUID().slice(0, 8)}`;
 let dbAvailable = false;
 let saccoId: string | undefined;
 let adminToken = "";
+let passengerToken = "";
 let driverToken = "";
 let otherDriverToken = "";
+let conductorToken = "";
 let passengerPhone = "";
 const userIds: string[] = [];
 const world: Record<string, string> = {};
@@ -40,10 +42,12 @@ before(async () => {
   const admin = await prisma.user.create({ data: { phone: `+2547555${randomUUID().replace(/\D/g, "").slice(0, 5).padEnd(5, "0")}`, displayName: "Boarding ITest Admin", role: "SACCO_ADMIN", passwordHash } });
   const passenger = await prisma.user.create({ data: { phone: `+2547666${randomUUID().replace(/\D/g, "").slice(0, 5).padEnd(5, "0")}`, displayName: "Boarding ITest Passenger", role: "PASSENGER", passwordHash } });
   const driverUser = await prisma.user.create({ data: { phone: `+2547777${randomUUID().replace(/\D/g, "").slice(0, 5).padEnd(5, "0")}`, displayName: "Boarding ITest Driver", role: "DRIVER", passwordHash } });
-  userIds.push(admin.id, passenger.id, driverUser.id);
+  const conductorUser = await prisma.user.create({ data: { phone: `+2547999${randomUUID().replace(/\D/g, "").slice(0, 5).padEnd(5, "0")}`, displayName: "Boarding ITest Conductor", role: "CONDUCTOR", passwordHash } });
+  userIds.push(admin.id, passenger.id, driverUser.id, conductorUser.id);
   passengerPhone = passenger.phone;
   await prisma.membership.create({ data: { userId: admin.id, saccoId: sacco.id, status: "ACTIVE" } });
   await prisma.membership.create({ data: { userId: driverUser.id, saccoId: sacco.id, status: "ACTIVE" } });
+  await prisma.membership.create({ data: { userId: conductorUser.id, saccoId: sacco.id, status: "ACTIVE" } });
   const driver = await prisma.driver.create({ data: { userId: driverUser.id, licenseNo: `${prefix}-LIC` } });
   const secondDriverUser = await prisma.user.create({ data: { phone: `+2547888${randomUUID().replace(/\D/g, "").slice(0, 5).padEnd(5, "0")}`, displayName: "Boarding ITest Second Driver", role: "DRIVER", passwordHash } });
   const secondDriver = await prisma.driver.create({ data: { userId: secondDriverUser.id, licenseNo: `${prefix}-LIC2` } });
@@ -63,19 +67,26 @@ before(async () => {
   const trip2 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: driver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 90 * 60_000) } });
   const trip3 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: driver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 180 * 60_000) } });
   const trip4 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: secondDriver.id, status: "SCHEDULED", scheduledAt: new Date(Date.now() + 240 * 60_000) } });
+  const trip5 = await prisma.trip.create({ data: { saccoId: sacco.id, routeId: route.id, vehicleId: vehicle.id, driverId: driver.id, status: "COMPLETED", scheduledAt: new Date(Date.now() - 60 * 60_000) } });
 
   const loginResponse = await app.post("/api/v1/auth/login").send({ phone: admin.phone, password });
   assert.equal(loginResponse.status, 200, JSON.stringify(loginResponse.body));
   adminToken = loginResponse.body.data.accessToken;
+  const passengerLogin = await app.post("/api/v1/auth/login").send({ phone: passengerPhone, password });
+  assert.equal(passengerLogin.status, 200, JSON.stringify(passengerLogin.body));
+  passengerToken = passengerLogin.body.data.accessToken;
   const driverLogin = await app.post("/api/v1/auth/login").send({ phone: secondDriverUser.phone, password });
   assert.equal(driverLogin.status, 200, JSON.stringify(driverLogin.body));
   driverToken = driverLogin.body.data.accessToken;
   const otherDriverLogin = await app.post("/api/v1/auth/login").send({ phone: driverUser.phone, password });
   assert.equal(otherDriverLogin.status, 200, JSON.stringify(otherDriverLogin.body));
   otherDriverToken = otherDriverLogin.body.data.accessToken;
+  const conductorLogin = await app.post("/api/v1/auth/login").send({ phone: conductorUser.phone, password });
+  assert.equal(conductorLogin.status, 200, JSON.stringify(conductorLogin.body));
+  conductorToken = conductorLogin.body.data.accessToken;
   Object.assign(world, {
     routeId: route.id, stageAId: stageA.id, stageBId: stageB.id,
-    trip1Id: trip1.id, trip2Id: trip2.id, trip3Id: trip3.id, trip4Id: trip4.id
+    trip1Id: trip1.id, trip2Id: trip2.id, trip3Id: trip3.id, trip4Id: trip4.id, trip5Id: trip5.id
   });
 });
 
@@ -83,6 +94,18 @@ after(async () => {
   if (!dbAvailable) { await prisma.$disconnect(); return; }
   try {
     if (saccoId) {
+      // Outbox rows carry no foreign key to the booking, so the receipt SMS for
+      // each walk-in sale must be deleted by its dedupe key or it outlives the test
+      // and blocks the outbox suite's "no foreign messages" guard.
+      const [payments, bookings] = await Promise.all([
+        prisma.payment.findMany({ where: { booking: { trip: { saccoId } } }, select: { id: true } }),
+        prisma.booking.findMany({ where: { trip: { saccoId } }, select: { id: true } })
+      ]);
+      const dedupeKeys = [
+        ...payments.map((payment) => `ticket-sms:${payment.id}`),
+        ...bookings.map((booking) => `walkin-receipt:${booking.id}`)
+      ];
+      if (dedupeKeys.length > 0) await prisma.outboxMessage.deleteMany({ where: { dedupeKey: { in: dedupeKeys } } });
       await prisma.payment.deleteMany({ where: { booking: { trip: { saccoId } } } });
       await prisma.booking.deleteMany({ where: { trip: { saccoId } } });
       await prisma.trip.deleteMany({ where: { saccoId } });
@@ -196,6 +219,12 @@ test("a confirmed booking can be refunded under policy and settled", async () =>
   assert.equal(booking.status, 201, JSON.stringify(booking.body));
   const bookingId = booking.body.data.id as string;
 
+  const payment = await prisma.payment.findFirstOrThrow({ where: { bookingId } });
+  const accruals = await prisma.financialLedgerEntry.findMany({ where: { paymentId: payment.id } });
+  assert.equal(accruals.length, 3, "a cash sale must accrue the revenue split");
+  assert.equal(accruals.reduce((sum, entry) => sum + entry.amountMinor, 0), 15000);
+  assert.equal(accruals.find((entry) => entry.accountType === "VEHICLE_OWNER_PAYOUT")?.amountMinor, 13125);
+
   const refund = await authed(app.post(`/api/v1/saccos/${saccoId}/trips/${world.trip1Id}/bookings/${bookingId}/refund`).send({ reason: "Plans changed" }));
   assert.equal(refund.status, 201, JSON.stringify(refund.body));
   assert.equal(refund.body.data.refund.policy, "HALF");
@@ -208,6 +237,23 @@ test("a confirmed booking can be refunded under policy and settled", async () =>
   assert.equal(paid.status, 200, JSON.stringify(paid.body));
   assert.equal(paid.body.data.status, "PAID");
   assert.ok(paid.body.data.paidAt);
+
+  const refundedPayment = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+  assert.equal(refundedPayment.status, "REFUNDED");
+  const reversals = await prisma.financialLedgerEntry.findMany({ where: { saccoId: saccoId!, reference: { startsWith: "REFUND-REVERSAL-" } } });
+  assert.equal(reversals.length, 3, "a paid refund must reverse every split line");
+  assert.equal(reversals.every((entry) => entry.paymentId === null && entry.amountMinor < 0), true);
+  assert.equal(reversals.reduce((sum, entry) => sum + entry.amountMinor, 0), -7500);
+  const netOwnerAccrual = accruals
+    .filter((entry) => entry.accountType === "VEHICLE_OWNER_PAYOUT")
+    .concat(reversals.filter((entry) => entry.accountType === "VEHICLE_OWNER_PAYOUT"))
+    .reduce((sum, entry) => sum + entry.amountMinor, 0);
+  assert.equal(netOwnerAccrual, 6563, "the owner keeps only the unrefunded share");
+
+  const replay = await authed(app.patch(`/api/v1/saccos/${saccoId}/trips/${world.trip1Id}/bookings/${bookingId}/refund/${refundId}`).send({ status: "PAID" }));
+  assert.equal(replay.status, 409, JSON.stringify(replay.body));
+  assert.equal(replay.body.error.code, "REFUND_TRANSITION_INVALID");
+  assert.equal(await prisma.financialLedgerEntry.count({ where: { saccoId: saccoId!, reference: { startsWith: "REFUND-REVERSAL-" } } }), 3);
 
   const afterRefund = await authed(app.get(`/api/v1/saccos/${saccoId}/trips/${world.trip1Id}/bookings/seats?fromStageId=${world.stageAId}&toStageId=${world.stageBId}`));
   assert.equal(afterRefund.body.data.availableSeatNumbers.includes(9), true);
@@ -227,7 +273,8 @@ test("a confirmed booking transfers to another trip when the fare matches, keepi
   assert.equal(transfer.status, 200, JSON.stringify(transfer.body));
   assert.equal(transfer.body.data.tripId, world.trip3Id);
   assert.deepEqual(transfer.body.data.seatNumbers, [2, 5]);
-  assert.equal(transfer.body.data.boardingPass, null);
+  assert.equal(transfer.body.data.boardingPass?.status, "ACTIVE", "the walk-in boarding pass moves to the new trip");
+  assert.ok(transfer.body.data.boardingPass?.token?.startsWith("matatu1."));
 
   const oldTripSeats = await authed(app.get(`/api/v1/saccos/${saccoId}/trips/${world.trip2Id}/bookings/seats`));
   assert.equal(oldTripSeats.body.data.occupiedSeatNumbers.includes(2), false);
@@ -292,4 +339,53 @@ test("a driver verifies boarding on their own trip, including stage pickups in t
   assert.equal(manifest.status, 200);
   assert.equal(manifest.body.data.summary.totalBoardedSeats, 2);
   assert.equal(manifest.body.data.passengers.every((item: { boardingStatus: string }) => item.boardingStatus === "BOARDED"), true);
+});
+
+test("a conductor sees in-progress trips and can verify boarding but cannot change trip status", async () => {
+  if (!dbAvailable) return;
+  const list = await asDriver(conductorToken, app.get(`/api/v1/saccos/${saccoId}/trips`));
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  const ids = list.body.data.map((trip: { id: string }) => trip.id);
+  assert.equal(ids.includes(world.trip5Id!), false, "completed trips are not shown to conductors");
+  assert.equal(ids.includes(world.trip4Id!), true);
+
+  const conductorPass = await authed(app.post(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/bookings/${(await walkIn(world.trip4Id!, [9])).body.data.id}/pass`));
+  assert.equal(conductorPass.status, 200, JSON.stringify(conductorPass.body));
+  const verified = await asDriver(conductorToken, app.post(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/boarding/verify`).send({ token: conductorPass.body.data.token }));
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+
+  const statusChange = await asDriver(conductorToken, app.patch(`/api/v1/saccos/${saccoId}/trips/${world.trip4Id}/status`).send({ status: "COMPLETED" }));
+  assert.equal(statusChange.status, 403);
+});
+
+test("a passenger releases a live seat hold, while a paid booking must go through the refund flow", async () => {
+  if (!dbAvailable) return;
+  const seatsUrl = `/api/v1/saccos/${saccoId}/trips/${world.trip3Id}/bookings/seats?fromStageId=${world.stageAId}&toStageId=${world.stageBId}`;
+  const hold = await app
+    .post(`/api/v1/saccos/${saccoId}/trips/${world.trip3Id}/bookings`)
+    .set("Authorization", `Bearer ${passengerToken}`)
+    .send({ seats: 1, idempotencyKey: randomUUID(), fromStageId: world.stageAId, toStageId: world.stageBId });
+  assert.equal(hold.status, 201, JSON.stringify(hold.body));
+  assert.equal(hold.body.data.status, "HELD");
+  const held = hold.body.data.seatNumbers as number[];
+  const reserved = await authed(app.get(seatsUrl));
+  assert.equal(held.every((seat) => reserved.body.data.occupiedSeatNumbers.includes(seat)), true);
+
+  const cancelUrl = `/api/v1/saccos/${saccoId}/trips/${world.trip3Id}/bookings/${hold.body.data.id}/cancel`;
+  const cancelled = await app.post(cancelUrl).set("Authorization", `Bearer ${passengerToken}`);
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  assert.equal(cancelled.body.data.status, "CANCELLED");
+  const released = await authed(app.get(seatsUrl));
+  assert.equal(held.every((seat) => released.body.data.occupiedSeatNumbers.includes(seat)), false);
+
+  const replay = await app.post(cancelUrl).set("Authorization", `Bearer ${passengerToken}`);
+  assert.equal(replay.status, 200, "cancelling an already cancelled hold stays idempotent");
+
+  const paid = await walkIn(world.trip3Id!, [10]);
+  assert.equal(paid.status, 201, JSON.stringify(paid.body));
+  const refused = await app
+    .post(`/api/v1/saccos/${saccoId}/trips/${world.trip3Id}/bookings/${paid.body.data.id}/cancel`)
+    .set("Authorization", `Bearer ${passengerToken}`);
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.error.code, "BOOKING_REFUND_REQUIRED");
 });

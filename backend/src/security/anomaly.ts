@@ -9,7 +9,7 @@ import { recordAudit } from "../modules/audit/audit.js";
  * the request it observes.
  */
 
-export type AnomalyKind = "LOGIN_SPIKE" | "PAYOUT_BURST";
+export type AnomalyKind = "LOGIN_SPIKE" | "PAYOUT_BURST" | "MFA_FAILURE_SPIKE";
 
 export interface AnomalyRule {
   kind: AnomalyKind;
@@ -76,6 +76,24 @@ export async function observeLoginFailure(ip: string): Promise<void> {
     await loginSpikeDetector.observe(ip);
   } catch {
     // Detection must never change or fail the authentication outcome.
+  }
+}
+
+export const mfaFailureDetector = new AnomalyDetector(
+  { kind: "MFA_FAILURE_SPIKE", threshold: 5, windowMs: 10 * 60_000, cooldownMs: 10 * 60_000 },
+  (alert) => recordAudit({
+    action: "SECURITY_ALERT_MFA_FAILURE_SPIKE",
+    entity: "Security",
+    entityId: alert.key,
+    metadata: { ip: alert.key, failedCodesInWindow: alert.count }
+  })
+);
+
+export async function observeMfaFailure(ip: string): Promise<void> {
+  try {
+    await mfaFailureDetector.observe(ip);
+  } catch {
+    // Detection must never change or fail the MFA outcome.
   }
 }
 

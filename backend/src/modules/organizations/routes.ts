@@ -1,11 +1,86 @@
 import { Router } from "express";
+import { z } from "zod";
 import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
-import { routeParam } from "../../http/validation.js";
+import { routeParam, validate } from "../../http/validation.js";
+import { recordAudit } from "../audit/audit.js";
 import { authenticate, requireRoles, requireSaccoMembership, type AuthenticatedRequest } from "../auth/middleware.js";
 import { requireSaccoFeature } from "../auth/entitlements.js";
+import { requireStepUp } from "../auth/mfa/stepUp.js";
+import { blindIndexPhone } from "../../security/fieldCrypto.js";
+import { createStaffInvite, inviteSummary, normalizeStaffPhone } from "./staffInvites.js";
 
 export const organizationsRouter: Router = Router();
+
+const createSaccoSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  registration: z.string().trim().min(2).max(40).transform((value) => value.toUpperCase()),
+  plan: z.enum(["BASIC", "PREMIUM"]).default("BASIC"),
+  admin: z.object({
+    phone: z.string().trim().min(9).max(20),
+    displayName: z.string().trim().min(2).max(80)
+  })
+});
+
+organizationsRouter.post("/", authenticate, requireRoles("CREATOR"), requireStepUp("platform.provision"), validate(createSaccoSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+  let createdSaccoId: string | undefined;
+  try {
+    const input = createSaccoSchema.parse(req.body);
+    const phone = normalizeStaffPhone(input.admin.phone);
+
+    const duplicate = await prisma.sacco.findUnique({ where: { registration: input.registration }, select: { id: true } });
+    if (duplicate) throw new HttpError(409, "A SACCO with that registration already exists.", "SACCO_EXISTS");
+
+    const existingUser = await prisma.user.findFirst({ where: { phoneHash: blindIndexPhone(phone) }, select: { role: true } });
+    if (existingUser && existingUser.role !== "SACCO_ADMIN") {
+      throw new HttpError(
+        409,
+        `This phone belongs to a ${existingUser.role.replace("_", " ").toLowerCase()} account. Use a number that will belong to the first SACCO administrator.`,
+        "STAFF_ROLE_CONFLICT"
+      );
+    }
+
+    const sacco = await prisma.sacco.create({
+      data: { name: input.name, registration: input.registration, plan: input.plan }
+    });
+    createdSaccoId = sacco.id;
+
+    await recordAudit({
+      actorId: req.auth!.userId,
+      action: "SACCO_CREATED",
+      entity: "Sacco",
+      entityId: sacco.id,
+      metadata: { plan: sacco.plan }
+    });
+
+    const created = await createStaffInvite({
+      saccoId: sacco.id,
+      role: "SACCO_ADMIN",
+      phone,
+      displayName: input.admin.displayName,
+      actorId: req.auth!.userId
+    });
+
+    res.status(201).json({
+      data: {
+        sacco: {
+          id: sacco.id,
+          name: sacco.name,
+          registration: sacco.registration,
+          active: sacco.active,
+          plan: sacco.plan,
+          createdAt: sacco.createdAt.toISOString()
+        },
+        invite: { ...inviteSummary(created.invite, null), token: created.token, smsQueued: created.smsQueued }
+      }
+    });
+  } catch (error) {
+    if (createdSaccoId) {
+      await prisma.sacco.delete({ where: { id: createdSaccoId } }).catch(() => undefined);
+    }
+    next(error);
+  }
+});
 
 // Platform-owner console: CREATOR only. Aggregates one authoritative row per SACCO from
 // existing tables (no new fields). Revenue stays a per-tenant aggregate because Payment has

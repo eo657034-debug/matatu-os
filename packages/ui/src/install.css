@@ -1,0 +1,88 @@
+.install-app {
+  --install-accent: #1f2937;
+  --install-accent-ink: #ffffff;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid #dcdce1;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #1f2937;
+  text-align: left;
+}
+
+.install-app > .ico {
+  flex: none;
+  margin-top: 1px;
+  color: var(--install-accent);
+}
+
+.install-app > div {
+  min-width: 0;
+}
+
+.install-app strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.install-app small {
+  display: block;
+  margin-top: 3px;
+  color: #5f6670;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.install-app .install-action {
+  flex: none;
+  margin-left: auto;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--install-accent);
+  color: var(--install-accent-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .05em;
+  cursor: pointer;
+}
+
+.install-app .install-action:focus-visible {
+  outline: 3px solid var(--install-accent);
+  outline-offset: 2px;
+}
+
+.install-app[data-compact="true"] {
+  padding: 11px 13px;
+}
+
+.install-app.installed {
+  border-color: #b9dcc7;
+  background: #f1faf4;
+  color: #1f5137;
+}
+
+.install-app.installed > .ico {
+  color: #2b7a4b;
+}
+
+.install-app.installed small {
+  color: #4f6b5b;
+}
+
+@media (max-width: 570px) {
+  .install-app {
+    flex-wrap: wrap;
+  }
+
+  .install-app .install-action {
+    width: 100%;
+    margin-left: 0;
+    justify-content: center;
+  }
+}

@@ -10,8 +10,12 @@ import { recordAudit } from "../audit/audit.js";
 import { calculateSegmentLoad } from "./capacity.js";
 import { chooseSeatNumbers, seatAvailability, validateSeatNumbers } from "./seats.js";
 import { calculateRefund } from "./refunds.js";
+import { recordPaymentSplitLedger, recordRefundSplitReversal } from "../finance/ledger.js";
 import { bookingDetailInclude, passToken, toBookingDetail, toRefundSummary } from "./view.js";
 import { normalizePhone } from "../payments/provider.js";
+import { hashPassword } from "../auth/passwords.js";
+import { buildTicketSms } from "../notifications/sms.js";
+import { enqueueSms } from "../../jobs/outbox.js";
 
 const seatNumbersSchema = z.array(z.number().int().min(1).max(200)).max(20).optional();
 
@@ -30,6 +34,7 @@ const walkInBookingSchema = z.object({
   toStageId: z.string().min(1),
   seatNumbers: seatNumbersSchema,
   passengerPhone: z.string().min(9).max(20),
+  passengerName: z.string().trim().min(2).max(60).optional(),
   cashCollectedMinor: z.number().int().nonnegative().optional()
 });
 
@@ -331,7 +336,7 @@ bookingsRouter.post("/", authenticate, requireRoles("PASSENGER"), validate(creat
   }
 });
 
-bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER", "CONDUCTOR"), validate(walkInBookingSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER", "CONDUCTOR", "DRIVER", "RELIEF_DRIVER"), validate(walkInBookingSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const tripId = routeParam(req, "tripId");
@@ -346,6 +351,24 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
       if (membership?.status !== "ACTIVE") throw new HttpError(403, "You are not an active member of this SACCO", "SACCO_ACCESS_DENIED");
     }
 
+    // A driver selling without a conductor may only sell on the trip or vehicle
+    // they are actually running, never on another crew's trip.
+    if (req.auth.role === "DRIVER" || req.auth.role === "RELIEF_DRIVER") {
+      const driver = await prisma.driver.findUnique({ where: { userId: req.auth.userId }, select: { id: true } });
+      if (!driver) throw new HttpError(403, "No driver profile is linked to this account", "DRIVER_NOT_FOUND");
+      const assignedTrip = await prisma.trip.findFirst({
+        where: {
+          id: tripId,
+          saccoId,
+          ...(req.auth.role === "DRIVER"
+            ? { driverId: driver.id }
+            : { vehicle: { assignments: { some: { driverId: driver.id } } } })
+        },
+        select: { id: true }
+      });
+      if (!assignedTrip) throw new HttpError(403, "You can only sell tickets on your assigned trip", "WALK_IN_TRIP_NOT_ASSIGNED");
+    }
+
     const input = walkInBookingSchema.parse(req.body);
     let normalizedPassengerPhone: string;
     try {
@@ -353,15 +376,26 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
     } catch {
       throw new HttpError(400, "A valid Kenyan passenger phone is required", "WALK_IN_PASSENGER_PHONE_INVALID");
     }
-    let result: { booking: any; idempotent: boolean } | undefined;
+    let result: { booking: any; boardingPass: { token: string; status: string } | null; receiptSms: { to: string; text: string; dedupeKey: string } | null; idempotent: boolean } | undefined;
+    let walkInPasswordHash: Promise<string> | null = null;
+    const usableWalkInPassword = () => (walkInPasswordHash ??= hashPassword(randomBytes(24).toString("base64url")));
 
     for (let attempt = 0; attempt < 3 && !result; attempt += 1) {
       try {
         result = await prisma.$transaction(async (tx: any) => {
-          const existing = await (tx as any).booking.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { assignedSeats: { select: { seatNumber: true } } } });
+          const existing = await (tx as any).booking.findUnique({
+            where: { idempotencyKey: input.idempotencyKey },
+            include: { assignedSeats: { select: { seatNumber: true } }, boardingPass: true }
+          });
           if (existing) {
             if (existing.tripId !== tripId) throw new HttpError(409, "Idempotency key is already used for another trip", "BOOKING_IDEMPOTENCY_REUSED");
-            return { booking: { ...existing, seatNumbers: existing.assignedSeats.map((seat: any) => seat.seatNumber) }, idempotent: true };
+            const pass = existing.boardingPass ?? await (tx as any).boardingPass.create({ data: { bookingId: existing.id, tripId } });
+            return {
+              booking: { ...existing, seatNumbers: existing.assignedSeats.map((seat: any) => seat.seatNumber) },
+              boardingPass: { token: passToken(pass), status: pass.status },
+              receiptSms: null,
+              idempotent: true
+            };
           }
 
           const now = new Date();
@@ -369,7 +403,14 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
 
           const trip = await tx.trip.findFirst({
             where: { id: tripId, saccoId },
-            select: { id: true, routeId: true, status: true, vehicle: { select: { capacity: true } } }
+            select: {
+              id: true,
+              routeId: true,
+              status: true,
+              scheduledAt: true,
+              vehicle: { select: { capacity: true, ownerId: true, plateNumber: true } },
+              sacco: { select: { name: true } }
+            }
           });
           if (!trip || ["COMPLETED", "CANCELLED"].includes(trip.status)) {
             throw new HttpError(409, "Trip is not accepting walk-in passengers", "TRIP_NOT_BOOKABLE");
@@ -377,7 +418,7 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
 
           const allStages = await tx.stage.findMany({
             where: { routeId: trip.routeId },
-            select: { id: true, sequence: true },
+            select: { id: true, sequence: true, name: true },
             orderBy: { sequence: "asc" }
           });
           const fromStage = allStages.find((stage: { id: string }) => stage.id === input.fromStageId);
@@ -416,11 +457,32 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
             toStageId: input.toStageId
           }));
 
-          const passengerUser = await (tx as any).user.findFirst({
-            where: { phone: { in: [normalizedPassengerPhone, `+${normalizedPassengerPhone}`] } }
+          let passengerUser = await (tx as any).user.findFirst({
+            where: { phone: { in: [normalizedPassengerPhone, `+${normalizedPassengerPhone}`] } },
+            select: { id: true, role: true }
           });
-          if (!passengerUser || passengerUser.role !== "PASSENGER") {
-            throw new HttpError(409, "Walk-in sales require an existing passenger account", "WALK_IN_PASSENGER_NOT_REGISTERED");
+          if (passengerUser && passengerUser.role !== "PASSENGER") {
+            throw new HttpError(409, "That phone belongs to a staff account. Use the passenger's own number.", "WALK_IN_PASSENGER_NOT_ELIGIBLE");
+          }
+          if (!passengerUser) {
+            // Most matatu passengers are not app users yet. The conductor sells to
+            // them anyway and the phone number becomes their passenger identity.
+            passengerUser = await (tx as any).user.create({
+              data: {
+                phone: `+${normalizedPassengerPhone}`,
+                displayName: input.passengerName?.trim() || "Walk-in passenger",
+                role: "PASSENGER",
+                passwordHash: await usableWalkInPassword()
+              },
+              select: { id: true, role: true }
+            });
+            await recordAudit({
+              actorId: req.auth!.userId,
+              action: "WALK_IN_PASSENGER_CREATED",
+              entity: "User",
+              entityId: passengerUser.id,
+              metadata: { saccoId, tripId }
+            }, tx);
           }
 
           const reference = bookingReference();
@@ -442,8 +504,9 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
             }
           });
 
-          // Record payment entry for cash collected
-          await (tx as any).payment.create({
+          // Record payment entry for cash collected and accrue the same revenue
+          // split as an M-Pesa sale, so the owner balance covers counter cash.
+          const cashPayment = await (tx as any).payment.create({
             data: {
               bookingId: booking.id,
               provider: "CASH",
@@ -453,6 +516,15 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
               status: "VERIFIED",
               verifiedAt: now
             }
+          });
+          await recordPaymentSplitLedger(tx, {
+            saccoId,
+            paymentId: cashPayment.id,
+            tripId,
+            vehicleOwnerUserId: trip.vehicle.ownerId ?? null,
+            grossAmountMinor: cashPayment.amountMinor,
+            currency: fare.currency,
+            reference: booking.reference
           });
 
           await recordAudit({
@@ -471,7 +543,28 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
             }
           }, tx);
 
-          return { booking: { ...booking, seatNumbers }, idempotent: false };
+          // The boarding pass is the receipt the conductor checks at the door.
+          const boardingPass = await (tx as any).boardingPass.create({ data: { bookingId: booking.id, tripId } });
+          return {
+            booking: { ...booking, seatNumbers },
+            boardingPass: { token: passToken(boardingPass), status: boardingPass.status },
+            receiptSms: {
+              to: normalizedPassengerPhone,
+              text: buildTicketSms({
+                saccoName: trip.sacco.name,
+                bookingReference: booking.reference,
+                routeOrigin: fromStage.name,
+                routeDestination: toStage.name,
+                plateNumber: trip.vehicle.plateNumber,
+                departureTime: new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Nairobi" }),
+                seats: booking.seats,
+                amountMinor: input.cashCollectedMinor ?? fare.amountMinor,
+                currency: fare.currency
+              }),
+              dedupeKey: `walkin-receipt:${booking.id}`
+            },
+            idempotent: false
+          };
         }, { isolationLevel: "Serializable" });
       } catch (error) {
         const code = (error as { code?: string })?.code;
@@ -481,7 +574,15 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
 
     if (!result) throw new HttpError(503, "Walk-in booking could not be completed safely; please retry", "BOOKING_RETRY_REQUIRED");
     if (!result.idempotent) publishSaccoEvent(String(saccoId), "booking:updated", { booking: result.booking, tripId }, String(tripId));
-    res.status(result.idempotent ? 200 : 201).json({ data: result.booking, idempotent: result.idempotent });
+    if (result.receiptSms) {
+      // A missing SMS must not fail a paid sale; the conductor still has the receipt.
+      try {
+        await enqueueSms({ to: result.receiptSms.to, message: result.receiptSms.text, dedupeKey: result.receiptSms.dedupeKey });
+      } catch (error) {
+        console.error(`[Bookings] Walk-in receipt SMS not queued (${error instanceof Error ? error.name : "UNKNOWN"}) for booking ${result.booking.id}.`);
+      }
+    }
+    res.status(result.idempotent ? 200 : 201).json({ data: result.booking, boardingPass: result.boardingPass, idempotent: result.idempotent });
   } catch (error) {
     next(error);
   }
@@ -603,8 +704,10 @@ bookingsRouter.patch("/:bookingId/refund/:refundId", authenticate, requireRoles(
 
     const now = new Date();
     const updated = await prisma.$transaction(async (tx: any) => {
-      const refund = await (tx as any).refund.update({
-        where: { id: existing.id },
+      // Claim the current status so two reviewers cannot both settle the same
+      // refund and post the ledger reversal twice.
+      const claimed = await (tx as any).refund.updateMany({
+        where: { id: existing.id, status: existing.status },
         data: {
           status: input.status,
           reviewedByUserId: req.auth!.userId,
@@ -613,9 +716,12 @@ bookingsRouter.patch("/:bookingId/refund/:refundId", authenticate, requireRoles(
           ...(input.note ? { reason: existing.reason ? `${existing.reason} · ${input.note}` : input.note } : {})
         }
       });
+      if (claimed.count !== 1) throw new HttpError(409, "This refund was already reviewed", "REFUND_TRANSITION_INVALID");
       if (input.status === "PAID") {
+        await recordRefundSplitReversal(tx, { saccoId, bookingId, refundAmountMinor: existing.amountMinor });
         await (tx as any).payment.updateMany({ where: { bookingId, status: "VERIFIED" }, data: { status: "REFUNDED", refundedAt: now } });
       }
+      const refund = await (tx as any).refund.findUniqueOrThrow({ where: { id: existing.id } });
       await recordAudit({
         actorId: req.auth!.userId,
         action: `BOOKING_REFUND_${input.status}`,
@@ -738,7 +844,12 @@ bookingsRouter.post("/:bookingId/cancel", authenticate, async (req: Authenticate
     }
     if (["CANCELLED", "EXPIRED"].includes(booking.status)) return res.json({ data: booking });
     if (booking.status === "CONFIRMED") throw new HttpError(409, "Confirmed bookings require the refund policy", "BOOKING_REFUND_REQUIRED");
-    const cancelled = await prisma.booking.update({ where: { id: booking.id }, data: { status: "CANCELLED", cancelledAt: new Date() } });
+    // Claim only a live hold: a payment confirmation may have flipped the
+    // booking to CONFIRMED after the read above, and cancelling that would
+    // strand a verified payment without a refund.
+    const claimed = await prisma.booking.updateMany({ where: { id: booking.id, status: "HELD" }, data: { status: "CANCELLED", cancelledAt: new Date() } });
+    if (claimed.count !== 1) throw new HttpError(409, "This booking changed status and can no longer be cancelled as a hold", "BOOKING_STATUS_CONFLICT");
+    const cancelled = await prisma.booking.findUniqueOrThrow({ where: { id: booking.id } });
     await recordAudit({
       actorId: req.auth.userId,
       action: "BOOKING_CANCELLED",

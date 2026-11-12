@@ -898,6 +898,15 @@ select:focus-visible {
   background: var(--surface-tertiary, #3f3f46);
 }
 
+.action-button.small.danger {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.action-button.small.danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.14);
+}
+
 /* Incident severity indicators */
 .status-pill.low {
   background: rgba(16, 185, 129, 0.2);
@@ -1068,4 +1077,236 @@ select:focus-visible {
 .badge.schedule-unknown {
   background: #f4f4f5;
   color: #52525b;
+}
+
+/* Fleet care: checks, defects and maintenance */
+.care-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.care-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 14px;
+  background: linear-gradient(160deg, #fff, #fafafa);
+}
+
+.care-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.care-card-head strong {
+  display: block;
+  color: #18181b;
+  font-size: 15px;
+}
+
+.care-card-head small {
+  color: #71717a;
+  font-size: 12px;
+}
+
+.care-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.care-metric {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f4f4f5;
+}
+
+.care-metric span {
+  color: #71717a;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.care-metric strong {
+  color: #18181b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.care-due {
+  margin: 0;
+  color: #52525b;
+  font-size: 11px;
+}
+
+.care-due.soon {
+  color: #b45309;
+  font-weight: 700;
+}
+
+.care-due.overdue {
+  color: #b91c1c;
+  font-weight: 800;
+}
+
+.care-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.care-list {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.care-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.care-list-head a {
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.care-list-head > span:last-child {
+  color: #71717a;
+  font-size: 11px;
+}
+
+.care-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #f0f0f1;
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.care-row strong {
+  display: block;
+  color: #18181b;
+  font-size: 13px;
+}
+
+.care-row small {
+  display: block;
+  color: #71717a;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.care-empty {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed #e4e4e7;
+  border-radius: 10px;
+  color: #71717a;
+  font-size: 12px;
+  text-align: center;
+}
+
+.severity {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .04em;
+}
+
+.severity.low { background: #ecfdf5; color: #047857; }
+.severity.medium { background: #fffbeb; color: #b45309; }
+.severity.high { background: #fff7ed; color: #c2410c; }
+.severity.critical { background: #fef2f2; color: #b91c1c; }
+
+.care-form {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  border: 1px solid #e4e4e7;
+  border-radius: 14px;
+  background: linear-gradient(160deg, #fff, #fafafa);
+}
+
+.care-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.care-form label {
+  display: grid;
+  gap: 5px;
+  color: #3f3f46;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.care-form input,
+.care-form select,
+.care-form textarea {
+  min-width: 0;
+  min-height: 40px;
+  padding: 9px 11px;
+  border: 1px solid #d4d4d8;
+  border-radius: 9px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  color: #18181b;
+}
+
+.care-form textarea {
+  resize: vertical;
+}
+
+.care-form input:focus-visible,
+.care-form select:focus-visible,
+.care-form textarea:focus-visible {
+  outline: 2px solid #18181b;
+  outline-offset: 1px;
+}
+
+.care-form .care-description {
+  max-width: 640px;
+}
+
+.care-form > button {
+  justify-self: start;
+}
+
+.care-history {
+  display: grid;
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  .care-columns,
+  .care-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

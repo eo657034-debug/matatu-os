@@ -3,14 +3,21 @@
     "name": "Matatu OS Driver",
     "slug": "matatu-os-driver",
     "version": "0.1.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
     "splash": {
-      "backgroundColor": "#09090b",
+      "image": "./assets/splash-icon.png",
+      "backgroundColor": "#14483c",
       "resizeMode": "contain"
     },
     "android": {
       "package": "ke.matatu.os.driver",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#14483c"
+      },
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
@@ -21,6 +28,7 @@
     },
     "ios": {
       "bundleIdentifier": "ke.matatu.os.driver",
+      "buildNumber": "1",
       "infoPlist": {
         "UIBackgroundModes": [
           "location",

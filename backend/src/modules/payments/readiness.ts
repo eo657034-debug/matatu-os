@@ -1,5 +1,6 @@
 import { env } from "../../config/env.js";
-import { isB2cConfigured, isMpesaConfigured } from "./provider.js";
+import { hasB2cCapability, hasStkCapability } from "./provider.js";
+import { platformCredentials } from "./tenantMpesa.js";
 
 export interface PaymentsReadiness {
   environment: "sandbox" | "production";
@@ -42,11 +43,12 @@ export function paymentsReadiness(): PaymentsReadiness {
   const callback = urlState(env.MPESA_CALLBACK_URL);
   const result = urlState(env.MPESA_B2C_RESULT_URL);
   const timeout = urlState(env.MPESA_B2C_QUEUE_TIMEOUT_URL);
+  const platform = platformCredentials();
   return {
     environment: env.MPESA_ENVIRONMENT,
     nodeEnv: env.NODE_ENV,
     stk: {
-      configured: isMpesaConfigured(),
+      configured: platform ? hasStkCapability(platform) : false,
       consumerKey: Boolean(env.MPESA_CONSUMER_KEY),
       consumerSecret: Boolean(env.MPESA_CONSUMER_SECRET),
       shortCode: Boolean(env.MPESA_SHORT_CODE),
@@ -55,7 +57,7 @@ export function paymentsReadiness(): PaymentsReadiness {
       callbackUrlSecure: callback.secure
     },
     b2c: {
-      configured: isB2cConfigured(),
+      configured: platform ? hasB2cCapability(platform) : false,
       initiatorName: Boolean(env.MPESA_INITIATOR_NAME),
       securityCredential: Boolean(env.MPESA_SECURITY_CREDENTIAL),
       resultUrl: result.present,

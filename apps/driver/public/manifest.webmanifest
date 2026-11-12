@@ -2,14 +2,21 @@
   "id": "/",
   "name": "Matatu OS Driver",
   "short_name": "Driver",
-  "description": "Manage assigned trips with Matatu OS.",
+  "description": "Start trips, report GPS and verify boarding for your SACCO.",
+  "lang": "en-KE",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
   "background_color": "#102f2b",
   "theme_color": "#102f2b",
+  "categories": ["business", "navigation"],
+  "prefer_related_applications": false,
   "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

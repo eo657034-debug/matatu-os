@@ -2,12 +2,16 @@ import type { PrismaClient } from "@prisma/client";
 import { blindIndexPhone, decryptField, encryptField, isEncryptedField } from "./fieldCrypto.js";
 
 /**
- * Transparent at-rest protection for User.phone. Wraps every Prisma operation:
- *  - writes to the User model store the phone as an encrypted envelope and a
+ * Transparent at-rest protection for phone numbers. Wraps every Prisma
+ * operation:
+ *  - writes to User store the phone as an encrypted envelope and a
  *    deterministic blind index (phoneHash) used for equality lookups;
- *  - filters on `where.phone` are rewritten to `where.phoneHash`, so callers
- *    (login, walk-in booking) keep passing plaintext and the correct row is
- *    found;
+ *  - writes to Payment and Payout store the M-Pesa number as an encrypted
+ *    envelope only (those rows are looked up by booking/reference, never by
+ *    phone);
+ *  - filters on `where.phone` for User are rewritten to `where.phoneHash`, so
+ *    callers (login, walk-in booking) keep passing plaintext and the correct
+ *    row is found;
  *  - every read result is deep-scanned and any encrypted `phone` leaf —
  *    including relation-nested ones such as booking.passenger.phone — is
  *    decrypted before returning, so display paths are unchanged.
@@ -20,18 +24,18 @@ const WRITE_OPERATIONS = new Set(["create", "createMany", "update", "updateMany"
 
 type Rec = Record<string, unknown>;
 
-function encryptUserPhoneInData(data: unknown): void {
+function encryptPhoneInData(data: unknown, withBlindIndex: boolean): void {
   const items = Array.isArray(data) ? data : [data];
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const record = item as Rec;
     // createMany/update accept nested { data: [...] } too.
     if (record.data && typeof record.data === "object") {
-      encryptUserPhoneInData(record.data);
+      encryptPhoneInData(record.data, withBlindIndex);
     }
     const phone = record.phone;
     if (typeof phone === "string" && !isEncryptedField(phone)) {
-      record.phoneHash = blindIndexPhone(phone);
+      if (withBlindIndex) record.phoneHash = blindIndexPhone(phone);
       record.phone = encryptField(phone);
     }
   }
@@ -87,15 +91,17 @@ function decryptPhoneLeaves(node: unknown): unknown {
 
 function transformArgs(model: string | undefined, operation: string, args: Rec | undefined): Rec | undefined {
   if (!args) return args;
-  if (model === "User") {
+  const phoneModel = model === "User" || model === "Payment" || model === "Payout" || model === "Subscription";
+  if (phoneModel) {
     if (WRITE_OPERATIONS.has(operation)) {
-      if (args.data !== undefined) encryptUserPhoneInData(args.data);
+      const withBlindIndex = model === "User";
+      if (args.data !== undefined) encryptPhoneInData(args.data, withBlindIndex);
       if (operation === "upsert") {
-        if (args.create !== undefined) encryptUserPhoneInData(args.create);
-        if (args.update !== undefined) encryptUserPhoneInData(args.update);
+        if (args.create !== undefined) encryptPhoneInData(args.create, withBlindIndex);
+        if (args.update !== undefined) encryptPhoneInData(args.update, withBlindIndex);
       }
     }
-    if (args.where !== undefined) rewritePhoneFilter(args.where);
+    if (model === "User" && args.where !== undefined) rewritePhoneFilter(args.where);
   }
   return args;
 }

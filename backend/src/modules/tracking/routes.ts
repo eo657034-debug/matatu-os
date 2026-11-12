@@ -6,6 +6,7 @@ import { routeParam, validate } from "../../http/validation.js";
 import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMembership } from "../auth/middleware.js";
 import { requireSaccoFeature } from "../auth/entitlements.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
+import { recordAudit } from "../audit/audit.js";
 import { isLocationFresh } from "./freshness.js";
 import { computeTripProgress } from "../operations/progress.js";
 
@@ -23,9 +24,43 @@ const batchLocationSchema = z.object({
 
 const MAX_FUTURE_MS = 5 * 60_000;
 
+/**
+ * Primary drivers report GPS only for their own trip. A relief driver reports
+ * for any trip on a vehicle the SACCO assigned them to, and the first relief
+ * report on a trip is written to the audit trail as a takeover record.
+ */
+async function assertTrackingDriver(userId: string, role: string, trip: { driverId: string; vehicleId: string }) {
+  const driver = await prisma.driver.findUnique({ where: { userId }, select: { id: true } });
+  if (!driver) throw new HttpError(403, "No driver profile is linked to this account", "TRIP_DRIVER_MISMATCH");
+  if (role === "DRIVER") {
+    if (driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
+    return;
+  }
+  const assignment = await prisma.vehicleDriver.findUnique({
+    where: { vehicleId_driverId: { vehicleId: trip.vehicleId, driverId: driver.id } },
+    select: { vehicleId: true }
+  });
+  if (!assignment) throw new HttpError(403, "Relief driver is not assigned to this vehicle", "TRIP_DRIVER_MISMATCH");
+}
+
+async function recordReliefTakeoverOnce(saccoId: string, tripId: string, primaryDriverId: string, userId: string) {
+  const existing = await prisma.auditEvent.findFirst({
+    where: { action: "TRIP_RELIEF_GPS_STARTED", entity: "Trip", entityId: tripId },
+    select: { id: true }
+  });
+  if (existing) return;
+  await recordAudit({
+    actorId: userId,
+    action: "TRIP_RELIEF_GPS_STARTED",
+    entity: "Trip",
+    entityId: tripId,
+    metadata: { saccoId, reliefDriverUserId: userId, primaryDriverId }
+  });
+}
+
 export const trackingRouter: Router = Router({ mergeParams: true });
 
-trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRoles("DRIVER"), validate(locationSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRoles("DRIVER", "RELIEF_DRIVER"), validate(locationSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const tripId = routeParam(req, "tripId");
@@ -33,10 +68,9 @@ trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRo
     const input = locationSchema.parse(req.body);
     if (input.recordedAt.getTime() > Date.now() + MAX_FUTURE_MS) throw new HttpError(400, "GPS timestamp is too far in the future", "GPS_TIMESTAMP_INVALID");
 
-    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, status: true } });
+    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, vehicleId: true, status: true } });
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
-    const driver = await prisma.driver.findUnique({ where: { userId: req.auth!.userId }, select: { id: true } });
-    if (!driver || driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
+    await assertTrackingDriver(req.auth!.userId, req.auth!.role, trip);
     const existing = await prisma.tripLocation.findUnique({ where: { clientEventId: input.clientEventId } });
     if (existing) {
       if (existing.tripId !== tripId) throw new HttpError(409, "Client event ID was already used for another trip", "GPS_EVENT_REUSED");
@@ -44,6 +78,7 @@ trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRo
       return;
     }
     if (["COMPLETED", "CANCELLED"].includes(trip.status)) throw new HttpError(409, "GPS updates are not accepted for a finished trip", "TRIP_NOT_ACTIVE");
+    if (req.auth!.role === "RELIEF_DRIVER") await recordReliefTakeoverOnce(String(saccoId), tripId, trip.driverId, req.auth!.userId);
 
     const latest = await prisma.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });
     if (latest && input.recordedAt < latest.recordedAt) throw new HttpError(409, "GPS update is older than the latest accepted location", "GPS_UPDATE_OUT_OF_ORDER");
@@ -59,18 +94,18 @@ trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRo
 /**
  * Offline GPS breadcrumb batch upload (for vehicles emerging from cellular dead-zones)
  */
-trackingRouter.post("/location/batch", authenticate, requireSaccoMembership, requireRoles("DRIVER"), validate(batchLocationSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
+trackingRouter.post("/location/batch", authenticate, requireSaccoMembership, requireRoles("DRIVER", "RELIEF_DRIVER"), validate(batchLocationSchema, "body"), async (req: AuthenticatedRequest, res, next) => {
   try {
     const saccoId = routeParam(req, "saccoId");
     const tripId = routeParam(req, "tripId");
     if (!saccoId || !tripId) throw new HttpError(400, "SACCO and trip IDs are required", "TRACKING_TARGET_REQUIRED");
 
-    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, status: true } });
+    const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, vehicleId: true, status: true } });
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
     if (["COMPLETED", "CANCELLED"].includes(trip.status)) throw new HttpError(409, "GPS updates are not accepted for a finished trip", "TRIP_NOT_ACTIVE");
 
-    const driver = await prisma.driver.findUnique({ where: { userId: req.auth!.userId }, select: { id: true } });
-    if (!driver || driver.id !== trip.driverId) throw new HttpError(403, "Driver is not assigned to this trip", "TRIP_DRIVER_MISMATCH");
+    await assertTrackingDriver(req.auth!.userId, req.auth!.role, trip);
+    if (req.auth!.role === "RELIEF_DRIVER") await recordReliefTakeoverOnce(String(saccoId), tripId, trip.driverId, req.auth!.userId);
 
     const { locations } = batchLocationSchema.parse(req.body);
     const latestBeforeBatch = await prisma.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });

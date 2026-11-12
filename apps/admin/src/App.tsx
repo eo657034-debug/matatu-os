@@ -1,14 +1,17 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { BoardingVerification, DailyOperationsRow, DriverAdminRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, NotificationItem, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, PassengerSummary, PaymentTransactionRow, PaymentTotals, RatingsResponse, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoFeature, SaccoPlan, SaccoSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
+import type { BoardingVerification, DailyOperationsRow, DriverAdminRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationItem, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, PassengerSummary, PaymentTransactionRow, PaymentTotals, RatingsResponse, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoFeature, SaccoMpesaSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffInviteSummary, StaffMemberRow, StaffRole, SubscriptionSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleMaintenanceResponse, VehicleSummary } from "@matatu/shared-types";
 import { FEATURE_LABELS, planHasFeature } from "@matatu/shared-types";
+import { Icon, InstallApp } from "@matatu/ui";
 
 const PREMIUM_SECTIONS: Record<string, SaccoFeature> = {
   intelligence: "analytics_exports",
   reports: "analytics_exports",
   radar: "fleet_map_tracking",
   finance: "finance_ledger_payouts",
+  mpesa: "finance_ledger_payouts",
   payments: "finance_ledger_payouts",
   incidents: "incidents_crm",
   drivers: "incidents_crm",
@@ -23,22 +26,25 @@ const empty: ResourceState = { sacco: null, vehicles: [], routes: [], trips: [] 
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const navigationItems = [
-  { id: "overview", label: "Dashboard" },
-  { id: "intelligence", label: "Operations intelligence" },
-  { id: "radar", label: "Live tracking" },
-  { id: "fleet", label: "Drivers & fleet" },
-  { id: "drivers", label: "Drivers" },
-  { id: "passengers", label: "Passengers" },
-  { id: "routes", label: "Routes & fares" },
-  { id: "trips", label: "Trips & schedules" },
-  { id: "payments", label: "M-Pesa payments" },
-  { id: "finance", label: "Financial ledger" },
-  { id: "refunds", label: "Refund review" },
-  { id: "incidents", label: "Incidents" },
-  { id: "notifications", label: "Notifications" },
-  { id: "ratings", label: "Driver ratings" },
-  { id: "reports", label: "Reports" },
-  { id: "support", label: "Settings & help" }
+  { id: "overview", label: "Home", icon: "home" },
+  { id: "intelligence", label: "Daily insights", icon: "chart" },
+  { id: "radar", label: "Live map", icon: "map" },
+  { id: "fleet", label: "Vehicles", icon: "bus" },
+  { id: "fleetcare", label: "Vehicle care", icon: "wrench" },
+  { id: "team", label: "Staff", icon: "users" },
+  { id: "drivers", label: "Drivers", icon: "person" },
+  { id: "passengers", label: "Passengers", icon: "users" },
+  { id: "routes", label: "Routes & fares", icon: "route" },
+  { id: "trips", label: "Trips", icon: "calendar" },
+  { id: "payments", label: "Payments", icon: "wallet" },
+  { id: "finance", label: "Money", icon: "cash" },
+  { id: "mpesa", label: "M-Pesa setup", icon: "key" },
+  { id: "refunds", label: "Refunds", icon: "refresh" },
+  { id: "incidents", label: "Incidents", icon: "warn" },
+  { id: "notifications", label: "Alerts", icon: "bell" },
+  { id: "ratings", label: "Ratings", icon: "star" },
+  { id: "reports", label: "Reports", icon: "file" },
+  { id: "support", label: "Help & settings", icon: "help" }
 ];
 
 function App() {
@@ -46,7 +52,7 @@ function App() {
   const [user, setUser] = useState<UserSummary | null>(null);
   const [resources, setResources] = useState(empty);
   const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? "");
-  const [phone, setPhone] = useState(""); const [password, setPassword] = useState("");
+  const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -56,12 +62,17 @@ function App() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const [vehicleDraft, setVehicleDraft] = useState({ fleetNumber: "", plateNumber: "", capacity: "14", vehicleClass: "FOURTEEN_SEATER", modelName: "" });
+  const [maintenance, setMaintenance] = useState<VehicleMaintenanceResponse | null>(null);
+  const [maintenanceLoading, setMaintenanceLoading] = useState(false);
+  const [maintenanceVersion, setMaintenanceVersion] = useState(0);
+  const [serviceDraft, setServiceDraft] = useState({ vehicleId: "", type: "SERVICE", description: "", cost: "", odometer: "", servicedAt: "", nextServiceKm: "" });
   const [routeDraft, setRouteDraft] = useState({ name: "", origin: "", destination: "" });
   const [stageDraft, setStageDraft] = useState({ routeId: "", name: "", sequence: "1" });
   const [fareDraft, setFareDraft] = useState({ routeId: "", fromStageId: "", toStageId: "", amount: "" });
   const [tripDraft, setTripDraft] = useState({ routeId: "", vehicleId: "", driverId: "", scheduledAt: "" });
   const [selectedManifest, setSelectedManifest] = useState<TripManifest | null>(null);
   const [manifestLoading, setManifestLoading] = useState(false);
+  const [cancellingTripId, setCancellingTripId] = useState<string | null>(null);
   const [boardingCode, setBoardingCode] = useState("");
   const [boardingSeats, setBoardingSeats] = useState("");
   const [boardingResult, setBoardingResult] = useState<BoardingVerification | null>(null);
@@ -71,6 +82,16 @@ function App() {
   const [ledgerEntries, setLedgerEntries] = useState<FinancialLedgerEntry[]>([]);
   const [payoutsList, setPayoutsList] = useState<PayoutSummary[]>([]);
   const [reconcilingPayoutId, setReconcilingPayoutId] = useState<string | null>(null);
+  const [mpesaSummary, setMpesaSummary] = useState<SaccoMpesaSummary | null>(null);
+  const [mpesaDraft, setMpesaDraft] = useState({ environment: "sandbox" as "sandbox" | "production", shortCode: "", shortCodeType: "PAYBILL" as MpesaShortCodeType, consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" });
+  const [mpesaBusy, setMpesaBusy] = useState(false);
+  const [mpesaEditing, setMpesaEditing] = useState(false);
+  const [mpesaError, setMpesaError] = useState<string | null>(null);
+  const [mpesaNotice, setMpesaNotice] = useState<string | null>(null);
+  const [mpesaProbe, setMpesaProbe] = useState<MpesaProbeResult | null>(null);
+  const [reconciliation, setReconciliation] = useState<SaccoReconciliationReport | null>(null);
+  const [reconciliationDays, setReconciliationDays] = useState(7);
+  const [reconciliationError, setReconciliationError] = useState<string | null>(null);
   const [incidentsList, setIncidentsList] = useState<IncidentReportSummary[]>([]);
   const [incidentUpdate, setIncidentUpdate] = useState<{ item: IncidentReportSummary; status: "INVESTIGATING" | "RESOLVED" | "DISMISSED"; resolution: string } | null>(null);
   const [refundQueue, setRefundQueue] = useState<RefundQueueItem[]>([]);
@@ -80,7 +101,6 @@ function App() {
   const [workspaceWarnings, setWorkspaceWarnings] = useState<string[]>([]);
   const [radarError, setRadarError] = useState<string | null>(null);
   const [radarUpdatedAt, setRadarUpdatedAt] = useState<string | null>(null);
-  const [disburseDraft, setDisburseDraft] = useState({ phone: "", amount: "", remarks: "Owner daily earnings", accountType: "VEHICLE_OWNER_PAYOUT" as const });
   const [operationsAlerts, setOperationsAlerts] = useState<OperationsAlertsResponse | null>(null);
   const [analytics, setAnalytics] = useState<OperationsAnalytics | null>(null);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
@@ -93,6 +113,37 @@ function App() {
   const [directoryQuery, setDirectoryQuery] = useState("");
   const [exportingDataset, setExportingDataset] = useState<OperationsExportDataset | null>(null);
   const [plan, setPlan] = useState<SaccoPlan | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionSummary | null>(null);
+  const [subscriptionPhone, setSubscriptionPhone] = useState("");
+  const [subscriptionBusy, setSubscriptionBusy] = useState(false);
+  const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
+  const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
+  const [mfaStatus, setMfaStatus] = useState<MfaStatus | null>(null);
+  const [mfaStatusError, setMfaStatusError] = useState<string | null>(null);
+  const [mfaEnrollment, setMfaEnrollment] = useState<MfaEnrollment | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaIssue, setMfaIssue] = useState<string | null>(null);
+  const [mfaNotice, setMfaNotice] = useState<string | null>(null);
+  const [removingMfa, setRemovingMfa] = useState(false);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const [regenerateCode, setRegenerateCode] = useState("");
+  const [stepUp, setStepUp] = useState<{ scope: MfaScope; needEnrollment: boolean; retry: () => Promise<void> } | null>(null);
+  const [stepUpCode, setStepUpCode] = useState("");
+  const [stepUpBusy, setStepUpBusy] = useState(false);
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+  const [staffList, setStaffList] = useState<StaffMemberRow[]>([]);
+  const [staffInvites, setStaffInvites] = useState<StaffInviteSummary[]>([]);
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [inviteDraft, setInviteDraft] = useState({ role: "DISPATCHER" as StaffRole, phone: "", displayName: "", licenseNo: "" });
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [issuedInvite, setIssuedInvite] = useState<StaffInviteCreated | null>(null);
+  const [assignmentDraft, setAssignmentDraft] = useState({ driverId: "", vehicleId: "" });
+  const [inviteActivation, setInviteActivation] = useState({ token: "", password: "" });
+  const [invitePreview, setInvitePreview] = useState<StaffInvitePreview | null>(null);
+  const [inviteActivationBusy, setInviteActivationBusy] = useState(false);
+  const [inviteActivationError, setInviteActivationError] = useState<string | null>(null);
   const mapItems: LiveTripMapItem[] = fleetRadar.map(item => ({
     tripId: item.tripId,
     status: item.status,
@@ -109,10 +160,14 @@ function App() {
 
   function resolveSaccoId(profile: UserSummary & { memberships?: Array<{ saccoId: string; status: string }> }) {
     const memberships = profile.memberships ?? [];
-    return import.meta.env.VITE_SACCO_ID ?? memberships.find(m => m.status === "ACTIVE")?.saccoId ?? memberships[0]?.saccoId ?? "";
+    const active = memberships.filter(m => m.status === "ACTIVE");
+    const pinned = import.meta.env.VITE_SACCO_ID;
+    if (pinned && active.some(m => m.saccoId === pinned)) return pinned;
+    return active[0]?.saccoId ?? memberships[0]?.saccoId ?? "";
   }
 
   useEffect(() => { const token = sessionStorage.getItem("matatu_admin_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (!["SACCO_ADMIN", "DISPATCHER"].includes(profile.role)) { signOut(); setError("Use a SACCO admin or dispatcher account to access this app."); return; } setUser(profile); const id = resolveSaccoId(profile); if (id) { setSaccoId(id); void loadWorkspace(id, profile.role); } }).catch(() => signOut()); }, []);
+  useEffect(() => { if (user) void refreshMfaStatus(); }, [user]);
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -155,11 +210,21 @@ function App() {
     const interval = window.setInterval(() => void refreshAlerts(), 30_000);
     return () => { active = false; window.clearInterval(interval); };
   }, [user, workspaceLoaded, saccoId]);
+  useEffect(() => {
+    if (!user || !workspaceLoaded || !saccoId) return;
+    let active = true;
+    setMaintenanceLoading(true);
+    api.vehicleMaintenance(saccoId)
+      .then(result => { if (active) setMaintenance(result); })
+      .catch(() => { if (active) setMaintenance(null); })
+      .finally(() => { if (active) setMaintenanceLoading(false); });
+    return () => { active = false; };
+  }, [user, workspaceLoaded, saccoId, maintenanceVersion]);
   async function loadWorkspace(id: string, role?: UserSummary["role"]) {
     const workspaceId = id.trim();
-    if (!workspaceId) { setError("Enter a SACCO ID to load its workspace."); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); return; }
+    if (!workspaceId) { setError("Enter a SACCO ID to load its workspace."); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" }); setMaintenance(null); return; }
     setLoading(true); setError(null); setSuccess(null); setResources(empty); setWorkspaceLoaded(false);
-    setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null);
+    setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" });
     try {
       const [sacco, vehicles, routes, trips] = await Promise.all([
         api.sacco(workspaceId), api.vehicles(workspaceId), api.routes(workspaceId), api.trips(workspaceId)
@@ -173,7 +238,8 @@ function App() {
       const entAnalytics = canViewFinance && planHasFeature(plan, "analytics_exports");
       const entCrm = planHasFeature(plan, "incidents_crm");
       const entRadar = planHasFeature(plan, "fleet_map_tracking");
-      const [ledgerResult, payoutsResult, refundsResult, incidentsResult, radarResult, alertsResult, analyticsResult, passengersResult, driversResult, paymentsResult, notificationsResult, ratingsResult] = await Promise.allSettled([
+      const canManageStaff = (role ?? user?.role) === "SACCO_ADMIN";
+      const [ledgerResult, payoutsResult, refundsResult, incidentsResult, radarResult, alertsResult, analyticsResult, passengersResult, driversResult, paymentsResult, notificationsResult, ratingsResult, staffResult, inviteResult, mpesaResult, reconciliationResult] = await Promise.allSettled([
         entLedger ? api.financialLedger(workspaceId) : Promise.resolve(null),
         entLedger ? api.payouts(workspaceId) : Promise.resolve([] as PayoutSummary[]),
         canViewFinance ? api.refundQueue(workspaceId) : Promise.resolve([] as RefundQueueItem[]),
@@ -185,7 +251,11 @@ function App() {
         entCrm ? api.drivers(workspaceId) : Promise.resolve({ drivers: [] } as unknown as Awaited<ReturnType<typeof api.drivers>>),
         entPayments ? api.paymentTransactions(workspaceId) : Promise.resolve({ transactions: [], totals: null } as unknown as Awaited<ReturnType<typeof api.paymentTransactions>>),
         api.notifications(workspaceId),
-        api.ratings(workspaceId)
+        api.ratings(workspaceId),
+        api.staff(workspaceId),
+        canManageStaff ? api.staffInvites(workspaceId) : Promise.resolve({ generatedAt: new Date().toISOString(), total: 0, invites: [] } as StaffInviteListResponse),
+        entLedger ? api.saccoMpesaSettings(workspaceId) : Promise.resolve(null),
+        entLedger ? api.saccoReconciliation(workspaceId) : Promise.resolve(null)
       ]);
       setPlan(plan);
       setResources({ sacco, vehicles, routes, trips });
@@ -220,6 +290,14 @@ function App() {
       else warnings.push(`Notifications: ${notificationsResult.reason instanceof Error ? notificationsResult.reason.message : "Unable to load notifications"}`);
       if (ratingsResult.status === "fulfilled") setRatingsData(ratingsResult.value);
       else warnings.push(`Driver ratings: ${ratingsResult.reason instanceof Error ? ratingsResult.reason.message : "Unable to load driver ratings"}`);
+      if (staffResult.status === "fulfilled") setStaffList(staffResult.value.members);
+      else warnings.push(`Team roster: ${staffResult.reason instanceof Error ? staffResult.reason.message : "Unable to load the staff roster"}`);
+      if (inviteResult.status === "fulfilled") setStaffInvites(inviteResult.value.invites);
+      else warnings.push(`Staff invites: ${inviteResult.reason instanceof Error ? inviteResult.reason.message : "Unable to load pending staff invites"}`);
+      if (mpesaResult.status === "fulfilled" && mpesaResult.value) setMpesaSummary(mpesaResult.value);
+      else if (mpesaResult.status === "rejected") warnings.push(`M-Pesa setup: ${mpesaResult.reason instanceof Error ? mpesaResult.reason.message : "Unable to load the M-Pesa configuration"}`);
+      if (reconciliationResult.status === "fulfilled" && reconciliationResult.value) { setReconciliation(reconciliationResult.value); setReconciliationError(null); }
+      else if (reconciliationResult.status === "rejected") setReconciliationError(reconciliationResult.reason instanceof Error ? reconciliationResult.reason.message : "Unable to load the settlement statement");
       setWorkspaceWarnings(warnings);
       setSaccoId(workspaceId);
       setWorkspaceLoaded(true);
@@ -230,7 +308,7 @@ function App() {
     }
   }
   async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) throw new Error("Use a SACCO admin or dispatcher account to access this app."); api.setToken(result.accessToken); const profile = await api.me(); const id = resolveSaccoId(profile); if (!id) throw new Error("No active SACCO membership is assigned to this admin."); sessionStorage.setItem("matatu_admin_token", result.accessToken); setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role); } catch (cause) { api.setToken(undefined); sessionStorage.removeItem("matatu_admin_token"); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); }
+  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setInviteDraft({ role: "DISPATCHER", phone: "", displayName: "", licenseNo: "" }); setInviteBusy(false); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" }); setInviteActivation({ token: "", password: "" }); setInvitePreview(null); setInviteActivationBusy(false); setInviteActivationError(null); }
   async function createVehicle(event: React.FormEvent) {
     event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
     try {
@@ -271,6 +349,24 @@ function App() {
     try { await api.createTrip(saccoId, { ...tripDraft, scheduledAt: new Date(tripDraft.scheduledAt).toISOString() }); setTripDraft(current => ({ ...current, scheduledAt: "" })); await loadWorkspace(saccoId); setSuccess("Trip scheduled."); }
     catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to schedule trip"); }
     finally { setLoading(false); }
+  }
+  async function cancelTrip(tripId: string) {
+    if (!saccoId) return;
+    if (!window.confirm("Cancel this trip? Unpaid holds are released, every confirmed fare is queued for a full refund, and passengers plus the driver are notified by SMS.")) return;
+    setError(null); setSuccess(null); setCancellingTripId(tripId);
+    try {
+      const result = await api.cancelTrip(saccoId, tripId);
+      await loadWorkspace(saccoId);
+      const summary = result.cancellation;
+      const refunds = summary.refundAmountMinor > 0
+        ? `${summary.refundsRequested} refund(s) for ${formatMinor(summary.refundAmountMinor, summary.currency ?? "KES")}`
+        : "no fares to refund";
+      const boarded = summary.boardedBookingsNeedingFollowUp > 0
+        ? ` ${summary.boardedBookingsNeedingFollowUp} already-boarded booking(s) need manual follow-up.`
+        : "";
+      setSuccess(`Trip cancelled: ${refunds}, ${summary.expiredHolds} unpaid hold(s) released, ${summary.passengersNotified} passenger(s) notified.${boarded}`);
+    } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to cancel trip"); }
+    finally { setCancellingTripId(null); }
   }
   async function reportIncident(event: React.FormEvent) {
     event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
@@ -331,22 +427,343 @@ function App() {
       setLoading(false);
     }
   }
-  async function handleDisburse(event: React.FormEvent) {    event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
+  async function refreshMfaStatus() {
     try {
-      const res = await api.disbursePayout(saccoId, {
-        phone: disburseDraft.phone,
-        amountMinor: Math.round(Number(disburseDraft.amount) * 100),
-        remarks: disburseDraft.remarks,
-        accountType: disburseDraft.accountType,
-        idempotencyKey: crypto.randomUUID()
-      });
-      setDisburseDraft({ phone: "", amount: "", remarks: "Owner daily earnings", accountType: "VEHICLE_OWNER_PAYOUT" });
-      await loadWorkspace(saccoId);
-      setSuccess(res.message);
+      setMfaStatus(await api.mfaStatus());
+      setMfaStatusError(null);
     } catch (cause) {
-      setError(cause instanceof ApiClientError ? cause.message : "M-Pesa B2C payout failed");
+      setMfaStatusError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to load authenticator status");
+    }
+  }
+
+  async function startMfaEnrollment() {
+    setMfaBusy(true); setMfaIssue(null); setMfaNotice(null); setMfaCode("");
+    try {
+      setMfaEnrollment(await api.mfaEnroll());
+    } catch (cause) {
+      if (cause instanceof ApiClientError && cause.code === "MFA_ALREADY_ENROLLED") {
+        await refreshMfaStatus();
+        setMfaIssue("An authenticator is already enrolled for this account.");
+      } else {
+        setMfaIssue(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to start authenticator enrollment");
+      }
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function confirmMfaEnrollment(event: React.FormEvent) {
+    event.preventDefault();
+    setMfaBusy(true); setMfaIssue(null);
+    try {
+      const result = await api.mfaVerifyEnrollment(mfaCode.trim());
+      setMfaEnrollment(null); setMfaCode("");
+      setRecoveryCodes(result.recoveryCodes); setRecoveryCopied(false);
+      setMfaNotice("Authenticator enabled. Save your recovery codes now — they are shown only once.");
+      await refreshMfaStatus();
+    } catch (cause) {
+      setMfaIssue(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "That code could not be verified");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function regenerateRecoveryCodes(event: React.FormEvent) {
+    event.preventDefault();
+    setMfaBusy(true); setMfaIssue(null); setMfaNotice(null); setRecoveryCopied(false);
+    try {
+      const result = await api.mfaRegenerateRecoveryCodes(regenerateCode.trim());
+      setRegenerateCode(""); setRecoveryCodes(result.recoveryCodes);
+      setMfaNotice("New recovery codes issued. The previous set stopped working immediately.");
+      await refreshMfaStatus();
+    } catch (cause) {
+      setMfaIssue(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to replace the recovery codes");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function copyRecoveryCodes() {
+    if (!recoveryCodes) return;
+    try {
+      await navigator.clipboard.writeText(recoveryCodes.join("\n"));
+      setRecoveryCopied(true);
+      window.setTimeout(() => setRecoveryCopied(false), 2000);
+      setMfaIssue(null);
+    } catch {
+      setMfaIssue("Copy failed — select the codes and save them manually.");
+    }
+  }
+
+  async function disableMfa(event: React.FormEvent) {
+    event.preventDefault();
+    setMfaBusy(true); setMfaIssue(null);
+    try {
+      setMfaStatus(await api.mfaDisable(mfaCode.trim()));
+      setRemovingMfa(false); setMfaCode(""); setRecoveryCodes(null); setMfaNotice("Authenticator removed.");
+    } catch (cause) {
+      setMfaIssue(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to remove the authenticator");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function confirmStepUp(event: React.FormEvent) {
+    event.preventDefault();
+    if (!stepUp) return;
+    if (stepUp.needEnrollment) {
+      setStepUp(null);
+      document.getElementById("mfa")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setStepUpBusy(true); setStepUpError(null);
+    try {
+      await api.mfaChallenge(stepUp.scope, stepUpCode.trim());
+      const retry = stepUp.retry;
+      setStepUp(null); setStepUpCode("");
+      await retry();
+    } catch (cause) {
+      setStepUpError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to confirm the authenticator code");
+    } finally {
+      setStepUpBusy(false);
+    }
+  }
+
+  function handleStepUpRequired(cause: unknown, scope: MfaScope, retry: () => Promise<void>): boolean {
+    if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+      setStepUp({ scope, needEnrollment: cause.code === "MFA_ENROLLMENT_REQUIRED", retry });
+      setStepUpCode(""); setStepUpError(null); setError(cause.message);
+      return true;
+    }
+    return false;
+  }
+
+  const canManageSubscription = user?.role === "SACCO_ADMIN";
+
+  useEffect(() => {
+    if (!saccoId.trim() || !canManageSubscription || !workspaceLoaded) { setSubscription(null); return; }
+    let active = true;
+    void api.subscription(saccoId.trim())
+      .then(data => { if (active) { setSubscription(data); setSubscriptionError(null); } })
+      .catch(() => { if (active) setSubscription(null); });
+    return () => { active = false; };
+  }, [saccoId, canManageSubscription, workspaceLoaded]);
+
+  // While an M-Pesa request is open, poll so the plan flips to Premium as soon as the callback lands.
+  const pendingSubscriptionId = subscription?.pending?.id ?? null;
+  useEffect(() => {
+    if (!pendingSubscriptionId || !saccoId.trim()) return;
+    const timer = window.setInterval(() => {
+      void api.subscription(saccoId.trim()).then(setSubscription).catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [pendingSubscriptionId, saccoId]);
+
+  async function startSubscriptionPayment(event: React.FormEvent) {
+    event.preventDefault();
+    const workspaceId = saccoId.trim();
+    if (!workspaceId) return;
+    setSubscriptionBusy(true); setSubscriptionError(null); setSubscriptionNotice(null);
+    // One key per attempt: a step-up retry must not open a second charge.
+    const idempotencyKey = `subscription-${crypto.randomUUID()}`;
+    const run = async () => {
+      const result = await api.startSubscriptionCheckout(workspaceId, { phone: subscriptionPhone.trim(), idempotencyKey });
+      setSubscriptionNotice(result.message ?? "Payment request sent. Confirm it on your phone.");
+      setSubscription(await api.subscription(workspaceId));
+    };
+    try {
+      await run();
+    } catch (cause) {
+      if (!handleStepUpRequired(cause, "billing.subscribe", run)) {
+        setSubscriptionError(cause instanceof Error ? cause.message : "Unable to start the subscription payment");
+      }
+    } finally {
+      setSubscriptionBusy(false);
+    }
+  }
+
+  function refreshSubscription() {
+    if (!saccoId.trim()) return;
+    setSubscriptionError(null);
+    void api.subscription(saccoId.trim())
+      .then(setSubscription)
+      .catch(cause => setSubscriptionError(cause instanceof Error ? cause.message : "Unable to refresh the subscription"));
+  }
+
+  const canManageStaff = user?.role === "SACCO_ADMIN";
+
+  async function refreshStaff() {
+    const [roster, invites] = await Promise.all([
+      api.staff(saccoId),
+      canManageStaff
+        ? api.staffInvites(saccoId)
+        : Promise.resolve({ generatedAt: new Date().toISOString(), total: 0, invites: [] } as StaffInviteListResponse)
+    ]);
+    setStaffList(roster.members);
+    setStaffInvites(invites.invites);
+  }
+
+  async function handleStaffInvite(event: React.FormEvent) {
+    event.preventDefault();
+    await sendStaffInvite();
+  }
+
+  async function sendStaffInvite() {
+    setStaffError(null); setSuccess(null); setInviteBusy(true);
+    try {
+      const created = await api.createStaffInvite(saccoId, {
+        role: inviteDraft.role,
+        phone: inviteDraft.phone,
+        displayName: inviteDraft.displayName,
+        ...(inviteDraft.role === "DRIVER" || inviteDraft.role === "RELIEF_DRIVER" ? { licenseNo: inviteDraft.licenseNo } : {})
+      });
+      setIssuedInvite(created);
+      setInviteDraft({ role: inviteDraft.role, phone: "", displayName: "", licenseNo: "" });
+      await refreshStaff();
+      setSuccess(created.smsQueued ? "Invite queued for SMS delivery." : "Invite created. Share the code with the staff member.");
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "staff.manage", () => sendStaffInvite())) return;
+      setStaffError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to create the staff invite");
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  async function revokeStaffInvite(invite: StaffInviteSummary) {
+    setStaffError(null); setSuccess(null);
+    try {
+      await api.revokeStaffInvite(saccoId, invite.id);
+      if (issuedInvite?.id === invite.id) setIssuedInvite(null);
+      await refreshStaff();
+      setSuccess(`Invite for ${invite.displayName} revoked.`);
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "staff.manage", () => revokeStaffInvite(invite))) return;
+      setStaffError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to revoke the invite");
+    }
+  }
+
+  function changeStaffStatus(member: StaffMemberRow, status: "ACTIVE" | "SUSPENDED" | "REMOVED") {
+    if (status === "REMOVED" && !window.confirm(`Remove ${member.displayName} from this SACCO? Their sessions stay valid but they lose access to this workspace.`)) return;
+    void applyStaffStatus(member, status);
+  }
+
+  async function applyStaffStatus(member: StaffMemberRow, status: "ACTIVE" | "SUSPENDED" | "REMOVED") {
+    setStaffError(null); setSuccess(null); setLoading(true);
+    try {
+      await api.updateStaffStatus(saccoId, member.userId, status);
+      await refreshStaff();
+      setSuccess(status === "ACTIVE" ? `${member.displayName} reinstated.` : status === "SUSPENDED" ? `${member.displayName} suspended.` : `${member.displayName} removed from this SACCO.`);
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "staff.manage", () => applyStaffStatus(member, status))) return;
+      setStaffError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to change this membership");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function assignDriver(event: React.FormEvent) {
+    event.preventDefault();
+    setStaffError(null); setSuccess(null); setLoading(true);
+    try {
+      await api.assignDriver(saccoId, assignmentDraft.vehicleId, assignmentDraft.driverId);
+      const driverName = staffList.find(member => member.driver?.id === assignmentDraft.driverId)?.displayName;
+      const vehicle = resources.vehicles.find(item => item.id === assignmentDraft.vehicleId);
+      setAssignmentDraft({ driverId: "", vehicleId: "" });
+      await loadWorkspace(saccoId);
+      setSuccess(`${driverName ?? "Driver"} assigned to ${vehicle?.fleetNumber ?? "the vehicle"}.`);
+    } catch (cause) {
+      setStaffError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to assign the driver");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function recordService(event: React.FormEvent) {
+    event.preventDefault();
+    if (!serviceDraft.vehicleId || !serviceDraft.description.trim()) return;
+    setError(null); setSuccess(null); setLoading(true);
+    try {
+      const costMinor = serviceDraft.cost.trim() ? Math.round(Number(serviceDraft.cost.replace(/[,\s]/g, "")) * 100) : undefined;
+      const odometerKm = serviceDraft.odometer.trim() ? Math.round(Number(serviceDraft.odometer.replace(/[,\s]/g, ""))) : undefined;
+      const nextServiceKm = serviceDraft.nextServiceKm.trim() ? Math.round(Number(serviceDraft.nextServiceKm.replace(/[,\s]/g, ""))) : undefined;
+      if (costMinor !== undefined && !Number.isFinite(costMinor)) throw new Error("Enter the service cost in shillings, for example 12500.");
+      if (odometerKm !== undefined && !Number.isFinite(odometerKm)) throw new Error("Enter the odometer in kilometres, for example 125400.");
+      if (nextServiceKm !== undefined && !Number.isFinite(nextServiceKm)) throw new Error("Enter the next service odometer in kilometres.");
+      await api.recordVehicleService(saccoId, serviceDraft.vehicleId, {
+        type: serviceDraft.type as "SERVICE" | "REPAIR" | "TYRES" | "INSURANCE" | "INSPECTION" | "OTHER",
+        description: serviceDraft.description.trim(),
+        ...(costMinor !== undefined ? { costMinor } : {}),
+        ...(odometerKm !== undefined ? { odometerKm } : {}),
+        ...(serviceDraft.servicedAt ? { servicedAt: new Date(serviceDraft.servicedAt).toISOString() } : {}),
+        ...(nextServiceKm !== undefined ? { nextServiceKm } : {})
+      });
+      setServiceDraft({ vehicleId: serviceDraft.vehicleId, type: "SERVICE", description: "", cost: "", odometer: "", servicedAt: "", nextServiceKm: "" });
+      setMaintenanceVersion(value => value + 1);
+      setSuccess("Service record saved to the vehicle history.");
+    } catch (cause) {
+      setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to save the service record");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function unassignDriver(vehicleId: string, driverId: string) {
+    setStaffError(null); setSuccess(null);
+    try {
+      await api.unassignDriver(saccoId, vehicleId, driverId);
+      await loadWorkspace(saccoId);
+      setSuccess("Driver assignment removed.");
+    } catch (cause) {
+      setStaffError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to remove the assignment");
+    }
+  }
+
+  async function copyInviteCode(code: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+      setSuccess("Invite code copied.");
+    } catch {
+      setStaffError("Copy failed. Select the code and copy it manually.");
+    }
+  }
+
+  async function checkInviteCode(event: React.FormEvent) {
+    event.preventDefault();
+    setInviteActivationError(null); setInviteActivationBusy(true); setInvitePreview(null);
+    try {
+      setInvitePreview(await api.previewStaffInvite(inviteActivation.token));
+    } catch (cause) {
+      setInviteActivationError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to check that invite code");
+    } finally {
+      setInviteActivationBusy(false);
+    }
+  }
+
+  async function activateStaffInvite(event: React.FormEvent) {
+    event.preventDefault();
+    setInviteActivationError(null); setInviteActivationBusy(true);
+    try {
+      const result = await api.acceptStaffInvite({ token: inviteActivation.token, password: inviteActivation.password });
+      if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) {
+        setInviteActivationError(`Your ${result.user.role.replace("_", " ").toLowerCase()} account is active. Sign in from the Matatu crew app with this phone number and the password you just set.`);
+        setInvitePreview(null);
+        setInviteActivation({ token: "", password: "" });
+        return;
+      }
+      api.setToken(result.accessToken);
+      sessionStorage.setItem("matatu_admin_token", result.accessToken);
+      const profile = await api.me();
+      setUser(profile);
+      setPhone(profile.phone ?? "");
+      setPassword("");
+      setSaccoId(result.saccoId);
+      setInvitePreview(null);
+      setInviteActivation({ token: "", password: "" });
+      await loadWorkspace(result.saccoId, profile.role);
+    } catch (cause) {
+      setInviteActivationError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to activate the invite");
+    } finally {
+      setInviteActivationBusy(false);
     }
   }
 
@@ -360,9 +777,115 @@ function App() {
       await loadWorkspace(saccoId);
       setSuccess(`Payout marked ${resolution.toLowerCase()}.`);
     } catch (cause) {
-      setError(cause instanceof ApiClientError ? cause.message : "Unable to reconcile payout");
+      if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+        setStepUp({ scope: "finance.disburse", needEnrollment: cause.code === "MFA_ENROLLMENT_REQUIRED", retry: () => handleReconcilePayout(payout, resolution) });
+        setStepUpCode(""); setStepUpError(null);
+        setError(cause.message);
+      } else {
+        setError(cause instanceof ApiClientError ? cause.message : "Unable to reconcile payout");
+      }
     } finally {
       setReconcilingPayoutId(null);
+    }
+  }
+
+  async function handleApprovePayout(payout: PayoutSummary) {
+    setError(null); setSuccess(null); setReconcilingPayoutId(payout.id);
+    try {
+      const res = await api.approvePayout(saccoId, payout.id);
+      await loadWorkspace(saccoId);
+      setSuccess(res.message);
+    } catch (cause) {
+      if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+        setStepUp({ scope: "finance.disburse", needEnrollment: cause.code === "MFA_ENROLLMENT_REQUIRED", retry: () => handleApprovePayout(payout) });
+        setStepUpCode(""); setStepUpError(null);
+        setError(cause.message);
+      } else {
+        setError(cause instanceof ApiClientError ? cause.message : "Unable to approve payout");
+      }
+    } finally {
+      setReconcilingPayoutId(null);
+    }
+  }
+
+  async function saveMpesaAccount(event: React.FormEvent) {
+    event.preventDefault();
+    await persistMpesaAccount();
+  }
+
+  async function persistMpesaAccount() {
+    setMpesaError(null); setMpesaNotice(null); setMpesaBusy(true);
+    const draft = mpesaDraft;
+    try {
+      const saved = await api.saveSaccoMpesaSettings(saccoId, {
+        environment: draft.environment,
+        shortCode: draft.shortCode.trim(),
+        shortCodeType: draft.shortCodeType,
+        consumerKey: draft.consumerKey.trim(),
+        consumerSecret: draft.consumerSecret.trim(),
+        passkey: draft.passkey.trim(),
+        ...(draft.initiatorName.trim() ? { initiatorName: draft.initiatorName.trim() } : {}),
+        ...(draft.securityCredential.trim() ? { securityCredential: draft.securityCredential.trim() } : {})
+      });
+      setMpesaSummary(saved.summary);
+      setMpesaDraft(current => ({ ...current, consumerKey: "", consumerSecret: "", passkey: "", securityCredential: "" }));
+      setMpesaEditing(false);
+      setMpesaNotice("M-Pesa account saved.");
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "payments.credentials.manage", () => persistMpesaAccount())) return;
+      setMpesaError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to save the M-Pesa account");
+    } finally {
+      setMpesaBusy(false);
+    }
+  }
+
+  async function probeSaccoMpesa() {
+    setMpesaError(null); setMpesaNotice(null); setMpesaBusy(true);
+    try {
+      const result = await api.probeSaccoMpesa(saccoId);
+      setMpesaProbe(result);
+      setMpesaSummary(await api.saccoMpesaSettings(saccoId));
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "payments.credentials.manage", () => probeSaccoMpesa())) return;
+      setMpesaError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to check the Daraja credentials");
+    } finally {
+      setMpesaBusy(false);
+    }
+  }
+
+  async function registerC2bUrls() {
+    setMpesaError(null); setMpesaNotice(null); setMpesaBusy(true);
+    try {
+      const result = await api.registerSaccoC2bUrls(saccoId);
+      setMpesaNotice(`C2B URLs registered for short code ${result.shortCode}. ${result.description}`);
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "payments.credentials.manage", () => registerC2bUrls())) return;
+      setMpesaError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to register the C2B URLs");
+    } finally {
+      setMpesaBusy(false);
+    }
+  }
+
+  async function disableSaccoMpesa() {
+    if (!window.confirm("Disable M-Pesa for this SACCO? New payment requests are refused until it is reconfigured.")) return;
+    setMpesaError(null); setMpesaNotice(null); setMpesaBusy(true);
+    try {
+      setMpesaSummary(await api.disableSaccoMpesa(saccoId));
+      setMpesaNotice("M-Pesa is disabled for this SACCO. Existing settlements still complete.");
+    } catch (cause) {
+      if (handleStepUpRequired(cause, "payments.credentials.manage", () => disableSaccoMpesa())) return;
+      setMpesaError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to disable M-Pesa");
+    } finally {
+      setMpesaBusy(false);
+    }
+  }
+
+  async function refreshReconciliation(days = reconciliationDays) {
+    setReconciliationError(null);
+    try {
+      setReconciliation(await api.saccoReconciliation(saccoId, days));
+    } catch (cause) {
+      setReconciliationError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to load the settlement statement");
     }
   }
 
@@ -445,7 +968,30 @@ function App() {
   const lockedPremiumFeatures = (Object.values(PREMIUM_SECTIONS) as SaccoFeature[])
     .filter((feature, index, all) => all.indexOf(feature) === index && !planHasFeature(currentPlan, feature));
   const navIsLocked = (id: string): boolean => { const feature = PREMIUM_SECTIONS[id]; if (!feature || !isPlanKnown) return false; return !planHasFeature(currentPlan, feature); };
-  if (!user) return <main className="auth"><form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker">SACCO ADMIN CONSOLE</span><h1>Run every trip with confidence.</h1><p>Fleet, routes and operations in one tenant-secured workspace.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button></form></main>;
+  const subscriptionCoverage = subscription
+    ? subscription.status === "ACTIVE"
+      ? subscription.activeUntil ? `Paid until ${new Date(subscription.activeUntil).toLocaleDateString("en-KE", { dateStyle: "medium" })}` : "Granted by the platform"
+      : subscription.status === "PENDING"
+        ? "Awaiting M-Pesa confirmation"
+        : subscription.status === "EXPIRED"
+          ? "Expired — renew to restore Premium"
+          : "Not active"
+    : null;
+  if (!user) return <main className="auth"><div className="auth-stack">
+    <form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker"><Icon name="bus" size={15} /> SACCO ADMIN</span><h1>Every bus, every trip, one place.</h1><p>Sign in to run your fleet, routes, staff and payments.</p><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <b className="error" role="alert"><Icon name="warn" size={15} /> {error}</b>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form>
+    <form className="login invite-activation" onSubmit={invitePreview ? activateStaffInvite : checkInviteCode}>
+      <span className="kicker"><Icon name="ticket" size={15} /> STAFF INVITE</span>
+      <h2>Use your invite code</h2>
+      <p>Your SACCO administrator sent you a code. Enter it, then choose your own password.</p>
+      <label><span className="field-label"><Icon name="key" size={15} /> Invite code</span><input placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="one-time-code" value={inviteActivation.token} onChange={event => { setInviteActivation({ ...inviteActivation, token: event.target.value.toUpperCase() }); setInvitePreview(null); setInviteActivationError(null); }} required /></label>
+      {invitePreview && <div className="notice success" role="status"><strong>{invitePreview.saccoName}</strong> · {invitePreview.role.replace("_", " ")} · {invitePreview.displayName} ({invitePreview.phoneMasked})</div>}
+      {invitePreview && <label><span className="field-label"><Icon name="lock" size={15} /> Choose a password</span><input type="password" minLength={8} autoComplete="new-password" value={inviteActivation.password} onChange={event => setInviteActivation({ ...inviteActivation, password: event.target.value })} required /></label>}
+      {inviteActivationError && <b className="error" role="alert"><Icon name="warn" size={15} /> {inviteActivationError}</b>}
+      <button disabled={inviteActivationBusy || !inviteActivation.token.trim() || (invitePreview !== null && inviteActivation.password.length < 8)}><Icon name={invitePreview ? "check" : "search"} size={16} /> {inviteActivationBusy ? "Working…" : invitePreview ? "Activate my account" : "Check code"}</button>
+      {invitePreview && <button type="button" className="link" onClick={() => { setInvitePreview(null); setInviteActivationError(null); }}>Use a different code</button>}
+    </form>
+    <InstallApp appName="Matatu OS SACCO Admin" compact />
+  </div></main>;
   const liveTrips = resources.trips.filter(t => ["BOARDING", "IN_TRANSIT"].includes(t.status)).length;
   return <div className="shell">
     <aside className={mobileNavOpen ? "sidebar open" : "sidebar"}>
@@ -453,7 +999,7 @@ function App() {
       <button className="nav-toggle" aria-expanded={mobileNavOpen} aria-controls="admin-navigation" onClick={() => setMobileNavOpen(open => !open)}>Menu</button>
       <span className="kicker side">OPERATIONS</span>
       <nav id="admin-navigation" aria-label="Main navigation">
-        {navigationItems.filter(({ id }) => ((id !== "finance" && id !== "refunds") || user.role === "SACCO_ADMIN") && !navIsLocked(id)).map(({ id, label }) => <a key={id} href={`#${id}`} className={activeSection === id ? "selected" : ""} aria-current={activeSection === id ? "location" : undefined} onClick={() => { setActiveSection(id); setMobileNavOpen(false); }}>{label}</a>)}
+        {navigationItems.filter(({ id }) => ((id !== "finance" && id !== "mpesa" && id !== "refunds") || user.role === "SACCO_ADMIN") && !navIsLocked(id)).map(({ id, label, icon }) => <a key={id} href={`#${id}`} className={activeSection === id ? "selected" : ""} aria-current={activeSection === id ? "location" : undefined} onClick={() => { setActiveSection(id); setMobileNavOpen(false); }}><Icon name={icon} size={16} /> {label}</a>)}
       </nav>
       <footer><small>{user.displayName}</small><small>{user.role.replace("_", " ")}</small><button className="link" onClick={signOut}>Sign out</button></footer>
     </aside>
@@ -462,8 +1008,8 @@ function App() {
         <div className="page-title"><span className="kicker">SACCO WORKSPACE</span><h1>{resources.sacco?.name ?? "Select your SACCO"}</h1><p>Operations overview · {new Date().toLocaleDateString("en-KE", { dateStyle: "long" })}</p></div>
         <div className="topbar-tools">
           <label className="workspace-field"><span className="sr-only">SACCO ID</span><input aria-label="SACCO ID" placeholder="SACCO ID" value={saccoId} onChange={event => setSaccoId(event.target.value)} /></label>
-          <label className="global-search"><span aria-hidden="true">⌕</span><input ref={searchInput} aria-label="Search vehicles, routes, and trips" placeholder="Search operations…" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} /><kbd>Ctrl K</kbd></label>
-          <div className="notification-wrap"><button className="icon-button" aria-label={`Open notifications (${alertBadgeCount} needing action)`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(open => !open)}>♧ {alertBadgeCount > 0 ? `(${alertBadgeCount})` : ""}</button>{notificationsOpen && <div className="notification-popover" role="status"><strong>Operational alerts needing attention ({alertBadgeCount})</strong>{topAlerts.length ? <ul>{topAlerts.map(alert => <li key={alert.id}><small className={`alert-severity ${alert.severity.toLowerCase()}`}>{alert.severity}</small><br /><strong>{alert.title}</strong><br />{alert.detail}<br /><a href={`#${alert.actionTarget}`} onClick={() => setNotificationsOpen(false)}>{alert.actionLabel}</a></li>)}</ul> : <p>No operational alerts right now.</p>}<small>Open incidents: {openIncidentCount}</small></div>}</div>
+          <label className="global-search"><span aria-hidden="true"><Icon name="search" size={16} /></span><input ref={searchInput} aria-label="Search vehicles, routes, and trips" placeholder="Search vehicles, routes, trips" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} /><kbd>Ctrl K</kbd></label>
+          <div className="notification-wrap"><button className="icon-button" aria-label={`Open alerts (${alertBadgeCount} needing action)`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(open => !open)}><Icon name="bell" size={18} />{alertBadgeCount > 0 ? <b>{alertBadgeCount}</b> : null}</button>{notificationsOpen && <div className="notification-popover" role="status"><strong>Alerts needing attention ({alertBadgeCount})</strong>{topAlerts.length ? <ul>{topAlerts.map(alert => <li key={alert.id}><small className={`alert-severity ${alert.severity.toLowerCase()}`}>{alert.severity}</small><br /><strong>{alert.title}</strong><br />{alert.detail}<br /><a href={`#${alert.actionTarget}`} onClick={() => setNotificationsOpen(false)}>{alert.actionLabel}</a></li>)}</ul> : <p>No alerts right now.</p>}<small>Open incidents: {openIncidentCount}</small></div>}</div>
           <div className="profile-chip"><span className="avatar">{user.displayName.slice(0, 1).toUpperCase()}</span><div><strong>{user.displayName}</strong><small>{user.role.replace("_", " ")}</small></div></div>
           <button className="refresh-button" onClick={() => void loadWorkspace(saccoId)} disabled={!saccoId.trim() || loading}>{loading ? "Loading…" : "Load workspace"}</button>
         </div>
@@ -471,6 +1017,19 @@ function App() {
       {error && <div className="notice error" role="alert">{error}</div>}
       {success && <div className="notice success" role="status">{success}</div>}
       {workspaceWarnings.map(warning => <div className="notice error" role="alert" key={warning}>{warning}</div>)}
+      {stepUp && (
+        <form className={`step-up-card ${stepUp.needEnrollment ? "warn" : ""}`} onSubmit={confirmStepUp}>
+          <strong>Authenticator confirmation required</strong>
+          <p>{stepUp.needEnrollment ? `Enroll an authenticator app under Settings & help before you can ${STEP_UP_PURPOSE[stepUp.scope]}.` : `Enter the current 6-digit code from your authenticator app — or one saved recovery code — to ${STEP_UP_PURPOSE[stepUp.scope]}. Each confirmation is single-use and expires in 5 minutes.`}</p>
+          {!stepUp.needEnrollment && <label>Authenticator or recovery code<input autoComplete="one-time-code" maxLength={12} placeholder="6-digit code or XXXX-XXXX" value={stepUpCode} onChange={event => setStepUpCode(event.target.value.toUpperCase().replace(/[^0-9A-Z-]/g, "").slice(0, 12))} autoFocus required /></label>}
+          {stepUpError && <p className="error" role="alert">{stepUpError}</p>}
+          <div className="step-up-actions">
+            <button disabled={stepUpBusy || (!stepUp.needEnrollment && stepUpCode.trim().length < 6)}>{stepUpBusy ? "Confirming…" : stepUp.needEnrollment ? "Open security settings" : "Confirm and continue"}</button>
+            <button type="button" className="secondary" onClick={() => { setStepUp(null); setStepUpCode(""); setStepUpError(null); }}>Cancel</button>
+          </div>
+          {!stepUp.needEnrollment && <small>A recovery code is accepted once and is marked as used.</small>}
+        </form>
+      )}
       {query && <section className="card search-results" aria-label="Search results">
         <div className="card-head"><div><span className="kicker">GLOBAL SEARCH</span><h2>Matches for “{searchTerm.trim()}”</h2></div></div>
         <div className="search-result-grid">
@@ -481,10 +1040,10 @@ function App() {
         </div>
       </section>}
       {loading && !workspaceLoaded && <section className="loading-skeleton" aria-label="Loading workspace" aria-busy="true"><div className="skeleton-grid">{[1, 2, 3, 4].map(item => <div className="skeleton-card" key={item}><span /><strong /><small /></div>)}</div><div className="skeleton-panels"><div /><div /></div></section>}
-      <section id="overview" className={workspaceLoaded ? "dashboard-section" : "dashboard-section loading-hidden"}><section className="stats"><Stat label="Active vehicles" value={resources.vehicles.filter(v => v.active).length} total={resources.vehicles.length} ratio={resources.vehicles.length ? resources.vehicles.filter(v => v.active).length / resources.vehicles.length : null} /><Stat label="Network routes" value={resources.routes.filter(r => r.active).length} total={resources.routes.length} ratio={resources.routes.length ? resources.routes.filter(r => r.active).length / resources.routes.length : null} /><Stat label="Live trips" value={liveTrips} total={resources.trips.length} ratio={resources.trips.length ? liveTrips / resources.trips.length : null} /><Stat label="Fleet capacity" value={resources.vehicles.reduce((sum, v) => sum + v.capacity, 0)} total={null} note="Total seats across the registered fleet" /></section><section className="columns"><article className="card"><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Vehicles</h2></div><span className="count">{visibleVehicles.length}</span></div>{visibleVehicles.length ? <div className="rows">{visibleVehicles.slice(0, 8).map(v => <div className="row" key={v.id}><span className="vehicle-icon">▰</span><div><strong>{v.fleetNumber}</strong><small>{v.plateNumber} · {v.capacity} seats</small></div><i className={v.active ? "on" : "off"}>{v.active ? "Operational" : "Inactive"}</i></div>)}</div> : <Empty text={query ? "No vehicles match this search." : "No vehicles registered for this SACCO."} />}</article><article className="card"><div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Trips</h2></div><span className="count">{visibleTrips.length}</span></div>{visibleTrips.length ? <div className="rows">{visibleTrips.slice(0, 8).map(t => <div className="row" key={t.id}><span className="trip-time">{new Date(t.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><div><strong>{t.status.replace("_", " ")}</strong><small>{resources.vehicles.find(v => v.id === t.vehicleId)?.plateNumber ?? `Vehicle ${t.vehicleId.slice(0, 8)}`} · {resources.vehicles.flatMap(v => v.assignments ?? []).find(a => a.driverId === t.driverId)?.driver.user.displayName ?? "Unassigned driver"}</small></div><i className={t.status === "IN_TRANSIT" ? "on" : "neutral"}>{t.status === "IN_TRANSIT" ? "In progress" : "Scheduled"}</i></div>)}</div> : <Empty text={query ? "No trips match this search." : "No trips scheduled for this workspace."} />}</article></section>{isPlanKnown && <section className="card plan-summary" aria-label="Subscription plan"><div className="card-head"><div><span className="kicker">SUBSCRIPTION</span><h2>{currentPlan === "PREMIUM" ? "Premium plan" : "Basic plan"}</h2></div><span className={`pill plan ${currentPlan.toLowerCase()}`}>{currentPlan}</span></div>{lockedPremiumFeatures.length ? <><p className="muted">Your workspace is on the Basic plan. Daily operations — fleet, routes, trips, dispatch, M-Pesa collections and safety reports — stay fully available. These Premium modules are waiting when you upgrade:</p><ul className="plan-features">{lockedPremiumFeatures.map(feature => <li key={feature}><span className="lock-icon" aria-hidden="true">🔒</span>{FEATURE_LABELS[feature]}</li>)}</ul></> : <p className="muted">All Premium modules are active: {Object.values(PREMIUM_SECTIONS).filter((feature, index, all) => all.indexOf(feature) === index).map(feature => FEATURE_LABELS[feature]).join(", ")}.</p>}</section>}</section>
+      <section id="overview" className={workspaceLoaded ? "dashboard-section" : "dashboard-section loading-hidden"}><section className="stats"><Stat label="Active vehicles" value={resources.vehicles.filter(v => v.active).length} total={resources.vehicles.length} ratio={resources.vehicles.length ? resources.vehicles.filter(v => v.active).length / resources.vehicles.length : null} /><Stat label="Network routes" value={resources.routes.filter(r => r.active).length} total={resources.routes.length} ratio={resources.routes.length ? resources.routes.filter(r => r.active).length / resources.routes.length : null} /><Stat label="Live trips" value={liveTrips} total={resources.trips.length} ratio={resources.trips.length ? liveTrips / resources.trips.length : null} /><Stat label="Fleet capacity" value={resources.vehicles.reduce((sum, v) => sum + v.capacity, 0)} total={null} note="Total seats across the registered fleet" /></section><section className="columns"><article className="card"><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Vehicles</h2></div><span className="count">{visibleVehicles.length}</span></div>{visibleVehicles.length ? <div className="rows">{visibleVehicles.slice(0, 8).map(v => <div className="row" key={v.id}><span className="vehicle-icon"><Icon name="bus" size={18} /></span><div><strong>{v.fleetNumber}</strong><small>{v.plateNumber} · {v.capacity} seats</small></div><i className={v.active ? "on" : "off"}>{v.active ? "Operational" : "Inactive"}</i></div>)}</div> : <Empty text={query ? "No vehicles match this search." : "No vehicles registered for this SACCO."} />}</article><article className="card"><div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Trips</h2></div><span className="count">{visibleTrips.length}</span></div>{visibleTrips.length ? <div className="rows">{visibleTrips.slice(0, 8).map(t => <div className="row" key={t.id}><span className="trip-time">{new Date(t.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><div><strong>{t.status.replace("_", " ")}</strong><small>{resources.vehicles.find(v => v.id === t.vehicleId)?.plateNumber ?? `Vehicle ${t.vehicleId.slice(0, 8)}`} · {resources.vehicles.flatMap(v => v.assignments ?? []).find(a => a.driverId === t.driverId)?.driver.user.displayName ?? "Unassigned driver"}</small></div><i className={t.status === "IN_TRANSIT" ? "on" : "neutral"}>{t.status === "IN_TRANSIT" ? "In progress" : "Scheduled"}</i></div>)}</div> : <Empty text={query ? "No trips match this search." : "No trips scheduled for this workspace."} />}</article></section>{isPlanKnown && <section className="card plan-summary" aria-label="Subscription plan"><div className="card-head"><div><span className="kicker">SUBSCRIPTION</span><h2>{currentPlan === "PREMIUM" ? "Premium plan" : "Basic plan"}</h2></div><span className={`pill plan ${currentPlan.toLowerCase()}`}>{currentPlan}</span></div>{lockedPremiumFeatures.length ? <><p className="muted">Your workspace is on the Basic plan. Daily operations — fleet, routes, trips, dispatch, M-Pesa collections and safety reports — stay fully available. These Premium modules are waiting when you upgrade:</p><ul className="plan-features">{lockedPremiumFeatures.map(feature => <li key={feature}><span className="lock-icon" aria-hidden="true">🔒</span>{FEATURE_LABELS[feature]}</li>)}</ul></> : <p className="muted">All Premium modules are active: {Object.values(PREMIUM_SECTIONS).filter((feature, index, all) => all.indexOf(feature) === index).map(feature => FEATURE_LABELS[feature]).join(", ")}.</p>}{canManageSubscription && subscription && <div className="subscription-panel"><div className="subscription-metrics"><div><span className="kicker">MONTHLY PREMIUM</span><strong>{formatMinor(subscription.priceMinor, subscription.currency)}</strong><small>30 days · priced on {subscription.peakVehicles} peak vehicle{subscription.peakVehicles === 1 ? "" : "s"} in the last 30 days ({subscription.activeVehicles} active now)</small></div><div><span className="kicker">COVERAGE</span><strong>{subscriptionCoverage}</strong><small>{subscription.grandfathered ? "Premium was granted by a platform administrator; there is no billing term to renew." : "Premium renews one month at a time. Paying before expiry adds the new month to the end."}</small></div></div><table className="data-table subscription-tiers"><thead><tr><th>Peak fleet size</th><th>Monthly price</th></tr></thead><tbody>{subscription.tiers.map(tier => <tr key={tier.label} className={subscription.priceMinor === tier.amountMinor ? "current-tier" : ""}><td>{tier.label}{subscription.priceMinor === tier.amountMinor ? " · your price" : ""}</td><td>{formatMinor(tier.amountMinor, subscription.currency)}</td></tr>)}</tbody></table>{subscription.pending ? <div className="subscription-pending"><p><strong>Waiting for M-Pesa.</strong> Confirm the {formatMinor(subscription.pending.amountMinor, subscription.currency)} request on the phone that received the prompt. This card updates automatically.</p><button type="button" className="secondary" onClick={refreshSubscription}>Check status</button></div> : subscription.mpesaReady ? <form className="manage-form" onSubmit={startSubscriptionPayment}><label>M-Pesa phone number<input required inputMode="tel" autoComplete="tel" placeholder="07XX XXX XXX" value={subscriptionPhone} onChange={event => setSubscriptionPhone(event.target.value)} /></label><button disabled={subscriptionBusy || !subscriptionPhone.trim()}>{subscriptionBusy ? "Sending request…" : `Pay ${formatMinor(subscription.priceMinor, subscription.currency)} with M-Pesa`}</button></form> : <p className="muted">M-Pesa collection for subscriptions is not enabled on this deployment yet. A platform administrator can enable Premium for this SACCO directly.</p>}{subscriptionNotice && <p className="notice success" role="status">{subscriptionNotice}</p>}{subscriptionError && <p className="error" role="alert">{subscriptionError}</p>}{subscription.orders.length > 0 && <details className="subscription-history"><summary>Payment history ({subscription.orders.length})</summary><div className="table-scroll"><table className="data-table"><thead><tr><th>Date</th><th>Method</th><th>Vehicles</th><th>Amount</th><th>Status</th></tr></thead><tbody>{subscription.orders.map(order => <tr key={order.id}><td>{new Date(order.createdAt).toLocaleDateString("en-KE", { dateStyle: "medium" })}</td><td>{order.source === "MPESA" ? "M-Pesa" : "Platform grant"}</td><td>{order.vehiclePeak}</td><td>{formatMinor(order.amountMinor, order.currency)}</td><td>{order.status.toLowerCase()}{order.failureReason ? ` · ${order.failureReason}` : ""}</td></tr>)}</tbody></table></div></details>}</div>}</section>}</section>
       <section id="intelligence" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Operations intelligence">
         <div className="card-head">
-          <div><span className="kicker">LIVE OPERATIONS INTELLIGENCE</span><h2>Command centre</h2></div>
+          <div><span className="kicker">LIVE OPERATIONS INTELLIGENCE</span><h2>Today at a glance</h2></div>
           <span className="fresh">{operationsAlerts ? `${operationsAlerts.counts.critical} critical · ${operationsAlerts.counts.warning} warning · ${operationsAlerts.counts.info} info · checked ${new Date(operationsAlerts.generatedAt).toLocaleTimeString("en-KE")}` : "Alerts unavailable"}</span>
         </div>
         {analytics ? (
@@ -503,7 +1062,7 @@ function App() {
         ) : (
           <p className="muted">{analyticsError ? `Daily KPIs are unavailable: ${analyticsError}` : "Daily KPIs, route performance and CSV exports are available to SACCO admins."}</p>
         )}
-        <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">ATTENTION QUEUE</span><h2>Operational alerts ({operationsAlerts?.counts.total ?? 0})</h2></div></div>
+        <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">ATTENTION QUEUE</span><h2>Alerts ({operationsAlerts?.counts.total ?? 0})</h2></div></div>
         {operationsAlerts?.alerts.length ? (
           <div className="ops-alert-list">{operationsAlerts.alerts.map(alert => <AlertRow key={alert.id} alert={alert} onNavigate={() => setActiveSection(alert.actionTarget)} />)}</div>
         ) : <Empty text="No operational alerts right now." />}
@@ -520,10 +1079,83 @@ function App() {
           </>
         )}
       </section>
-      <section id="fleet" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Register any transit vehicle</h2></div></div><form className="manage-form" onSubmit={createVehicle}><label>Fleet number<input required value={vehicleDraft.fleetNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, fleetNumber: event.target.value })} /></label><label>Number plate<input required value={vehicleDraft.plateNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, plateNumber: event.target.value })} /></label><label>Vehicle class<select value={vehicleDraft.vehicleClass} onChange={event => { const vClass = event.target.value; const defaultCap = vClass === "SHUTTLE" ? "8" : vClass === "FOURTEEN_SEATER" ? "14" : vClass === "MINIBUS" ? "33" : "62"; setVehicleDraft({ ...vehicleDraft, vehicleClass: vClass, capacity: defaultCap }); }}><option value="FOURTEEN_SEATER">14-Seater Standard Matatu (Nissan/Toyota HiAce)</option><option value="MINIBUS">25-33 Seater Minibus (Rosa/Coaster/FRR)</option><option value="BUS">40-67 Seater Coach / Bus (Scania/Isuzu FSR/Hino)</option><option value="SHUTTLE">7-10 Seater Executive Shuttle (Noah/Voxy/Alphard)</option></select></label><label>Model / Body type<input placeholder="e.g. Isuzu FRR 33-seater" value={vehicleDraft.modelName} onChange={event => setVehicleDraft({ ...vehicleDraft, modelName: event.target.value })} /></label><label>Seat capacity<input required type="number" min="1" max="120" value={vehicleDraft.capacity} onChange={event => setVehicleDraft({ ...vehicleDraft, capacity: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add vehicle</button></form><div className="rows">{resources.vehicles.map(vehicle => <div className="row" key={vehicle.id}><span className="vehicle-icon">▰</span><div><strong>{vehicle.fleetNumber}</strong><small>{vehicle.plateNumber} · {vehicle.capacity} seats ({vehicle.vehicleClass?.replace("_", " ") ?? "Transit"}{vehicle.modelName ? ` · ${vehicle.modelName}` : ""})</small></div><span>{vehicle.assignments?.map(assignment => assignment.driver.user.displayName).join(", ") || "No driver assigned"}</span></div>)}</div></section>
+      <section id="fleet" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">FLEET REGISTER</span><h2>Add a vehicle</h2></div></div><form className="manage-form" onSubmit={createVehicle}><label>Fleet number<input required value={vehicleDraft.fleetNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, fleetNumber: event.target.value })} /></label><label>Number plate<input required value={vehicleDraft.plateNumber} onChange={event => setVehicleDraft({ ...vehicleDraft, plateNumber: event.target.value })} /></label><label>Vehicle class<select value={vehicleDraft.vehicleClass} onChange={event => { const vClass = event.target.value; const defaultCap = vClass === "SHUTTLE" ? "8" : vClass === "FOURTEEN_SEATER" ? "14" : vClass === "MINIBUS" ? "33" : "62"; setVehicleDraft({ ...vehicleDraft, vehicleClass: vClass, capacity: defaultCap }); }}><option value="FOURTEEN_SEATER">14-Seater Standard Matatu (Nissan/Toyota HiAce)</option><option value="MINIBUS">25-33 Seater Minibus (Rosa/Coaster/FRR)</option><option value="BUS">40-67 Seater Coach / Bus (Scania/Isuzu FSR/Hino)</option><option value="SHUTTLE">7-10 Seater Executive Shuttle (Noah/Voxy/Alphard)</option></select></label><label>Model / Body type<input placeholder="e.g. Isuzu FRR 33-seater" value={vehicleDraft.modelName} onChange={event => setVehicleDraft({ ...vehicleDraft, modelName: event.target.value })} /></label><label>Seat capacity<input required type="number" min="1" max="120" value={vehicleDraft.capacity} onChange={event => setVehicleDraft({ ...vehicleDraft, capacity: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add vehicle</button></form><div className="rows">{resources.vehicles.map(vehicle => <div className="row" key={vehicle.id}><span className="vehicle-icon"><Icon name="bus" size={18} /></span><div><strong>{vehicle.fleetNumber}</strong><small>{vehicle.plateNumber} · {vehicle.capacity} seats ({vehicle.vehicleClass?.replace("_", " ") ?? "Transit"}{vehicle.modelName ? ` · ${vehicle.modelName}` : ""})</small></div><span>{vehicle.assignments?.map(assignment => assignment.driver.user.displayName).join(", ") || "No driver assigned"}</span></div>)}</div></section>
+      <section id="fleetcare" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Fleet care">
+        <div className="card-head">
+          <div><span className="kicker">FLEET CARE</span><h2>Checks, defects &amp; maintenance</h2></div>
+          <button type="button" className="text-button" disabled={loading || !workspaceLoaded} onClick={() => setMaintenanceVersion(value => value + 1)}>{maintenanceLoading ? "Refreshing…" : "Refresh"}</button>
+        </div>
+        {maintenance ? (
+          <>
+            <p className="muted">Crew record a pre-trip check before every trip. Any failed item or defect note is raised to the incident queue for a manager to review. Service costs are visible to managers only.</p>
+            <div className="care-grid">
+              {maintenance.vehicles.length ? maintenance.vehicles.map(vehicle => {
+                const serviceDueKm = vehicle.serviceDueKm !== null && vehicle.odometerKm !== null ? vehicle.serviceDueKm - vehicle.odometerKm : null;
+                return <div className="care-card" key={vehicle.id}>
+                  <div className="care-card-head"><div><strong>{vehicle.fleetNumber}</strong><small>{vehicle.plateNumber}{vehicle.active ? "" : " · inactive"}</small></div><span className={`status-pill ${vehicle.openDefects ? "critical" : "completed"}`}>{vehicle.openDefects ? `${vehicle.openDefects} open defect${vehicle.openDefects === 1 ? "" : "s"}` : "No open defects"}</span></div>
+                  <div className="care-metrics">
+                    <div className="care-metric"><span>Odometer</span><strong>{vehicle.odometerKm !== null ? `${vehicle.odometerKm.toLocaleString("en-KE")} km` : "—"}</strong></div>
+                    <div className="care-metric"><span>Last service</span><strong>{vehicle.lastServiceAt ? new Date(vehicle.lastServiceAt).toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" }) : "Not recorded"}</strong></div>
+                    <div className="care-metric"><span>Next service</span><strong>{vehicle.serviceDueAt ? new Date(vehicle.serviceDueAt).toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" }) : vehicle.serviceDueKm !== null ? `${vehicle.serviceDueKm.toLocaleString("en-KE")} km` : "Not set"}</strong></div>
+                  </div>
+                  {serviceDueKm !== null && <p className={`care-due ${serviceDueKm <= 0 ? "overdue" : serviceDueKm <= 1000 ? "soon" : ""}`}>{serviceDueKm <= 0 ? `Service overdue by ${Math.abs(serviceDueKm).toLocaleString("en-KE")} km` : `${serviceDueKm.toLocaleString("en-KE")} km to next service`}</p>}
+                </div>;
+              }) : <Empty text="No vehicles are registered yet. Add one in the Fleet register above." />}
+            </div>
+            <div className="care-columns">
+              <div className="care-list">
+                <div className="care-list-head"><span className="kicker">OPEN DEFECTS</span><a href="#incidents">Review in incidents</a></div>
+                {maintenance.openDefects.length ? maintenance.openDefects.map(defect => <div className="care-row" key={defect.id}>
+                  <div><strong>{defect.fleetNumber ?? "Unassigned vehicle"} {defect.plateNumber ? `· ${defect.plateNumber}` : ""}</strong><small>{defect.description}</small><small>{new Date(defect.createdAt).toLocaleString("en-KE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</small></div>
+                  <span className={`severity ${defect.severity.toLowerCase()}`}>{defect.severity}</span>
+                </div>) : <p className="care-empty">No open defects. Crew checks that pass need no action.</p>}
+              </div>
+              <div className="care-list">
+                <div className="care-list-head"><span className="kicker">RECENT PRE-TRIP CHECKS</span><span>{maintenance.recentChecks.length} of last 50</span></div>
+                {maintenance.recentChecks.length ? maintenance.recentChecks.map(check => {
+                  const failed = check.items.filter(item => !item.ok);
+                  return <div className="care-row" key={check.id}>
+                    <div><strong>{check.fleetNumber} · {check.reporterName}</strong><small>{check.tripRouteName ?? "Not linked to a trip"} · {failed.length ? `${failed.length} failed item${failed.length === 1 ? "" : "s"}` : "All items passed"}{check.defects ? " · defect noted" : ""}</small><small>{new Date(check.createdAt).toLocaleString("en-KE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</small></div>
+                    <span className={`status-pill ${failed.length || check.incidentId ? "critical" : "completed"}`}>{check.incidentId ? "Reported" : failed.length ? "Failed" : "Passed"}</span>
+                  </div>;
+                }) : <p className="care-empty">No pre-trip checks recorded yet.</p>}
+              </div>
+            </div>
+            {(canManageStaff || user?.role === "CREATOR") && <form className="care-form" onSubmit={recordService}>
+              <div className="care-list-head"><span className="kicker">LOG SERVICE OR REPAIR</span><span>Recorded in the vehicle history</span></div>
+              <div className="care-form-grid">
+                <label>Vehicle<select required value={serviceDraft.vehicleId} onChange={event => setServiceDraft({ ...serviceDraft, vehicleId: event.target.value })}><option value="">Select vehicle…</option>{resources.vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>{vehicle.fleetNumber} · {vehicle.plateNumber}</option>)}</select></label>
+                <label>Type<select value={serviceDraft.type} onChange={event => setServiceDraft({ ...serviceDraft, type: event.target.value })}><option value="SERVICE">Routine service</option><option value="REPAIR">Repair</option><option value="TYRES">Tyres</option><option value="INSURANCE">Insurance</option><option value="INSPECTION">Inspection</option><option value="OTHER">Other</option></select></label>
+                <label>Cost (KES)<input inputMode="numeric" placeholder="e.g. 12500" value={serviceDraft.cost} onChange={event => setServiceDraft({ ...serviceDraft, cost: event.target.value })} /></label>
+                <label>Odometer (km)<input inputMode="numeric" placeholder="e.g. 125400" value={serviceDraft.odometer} onChange={event => setServiceDraft({ ...serviceDraft, odometer: event.target.value })} /></label>
+                <label>Serviced on<input type="date" value={serviceDraft.servicedAt} onChange={event => setServiceDraft({ ...serviceDraft, servicedAt: event.target.value })} /></label>
+                <label>Next service (km)<input inputMode="numeric" placeholder="e.g. 130000" value={serviceDraft.nextServiceKm} onChange={event => setServiceDraft({ ...serviceDraft, nextServiceKm: event.target.value })} /></label>
+              </div>
+              <label className="care-description">What was done<textarea required rows={3} maxLength={500} placeholder="e.g. Replaced front brake pads and both front tyres; wheel alignment done." value={serviceDraft.description} onChange={event => setServiceDraft({ ...serviceDraft, description: event.target.value })} /></label>
+              <button disabled={loading || !serviceDraft.vehicleId || !serviceDraft.description.trim()}>Save service record</button>
+            </form>}
+            <div className="care-history">
+              <div className="care-list-head"><span className="kicker">SERVICE HISTORY</span><span>{maintenance.recentServices.length} recent record{maintenance.recentServices.length === 1 ? "" : "s"}</span></div>
+              {maintenance.recentServices.length ? (
+                <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Date</th><th scope="col">Vehicle</th><th scope="col">Type</th><th scope="col">Description</th><th scope="col">Odometer</th><th scope="col">Cost</th><th scope="col">Recorded by</th></tr></thead><tbody>
+                  {maintenance.recentServices.map(record => <tr key={record.id}>
+                    <td>{new Date(record.servicedAt).toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" })}</td>
+                    <td>{record.fleetNumber} <span className="muted">{record.plateNumber}</span></td>
+                    <td>{record.type.replace("_", " ").toLowerCase()}</td>
+                    <td>{record.description}</td>
+                    <td>{record.odometerKm !== null ? `${record.odometerKm.toLocaleString("en-KE")} km` : "—"}</td>
+                    <td>{record.costMinor !== null ? formatMinor(record.costMinor, record.currency) : "—"}</td>
+                    <td>{record.recordedByName ?? "—"}</td>
+                  </tr>)}
+                </tbody></table></div>
+              ) : <p className="care-empty">No service records yet. Log the first service or repair above.</p>}
+            </div>
+          </>
+        ) : maintenanceLoading ? <p className="muted">Loading fleet care…</p> : <Empty text="Fleet care is unavailable right now. Refresh to try again." />}
+      </section>
       <section id="drivers" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Driver management">
-        <div className="card-head"><div><span className="kicker">DRIVER MANAGEMENT</span><h2>Drivers ({driversList.length})</h2></div><label className="global-search" style={{ maxWidth: 260 }}><span aria-hidden="true">⌕</span><input aria-label="Search drivers" placeholder="Filter drivers…" value={directoryQuery} onChange={event => setDirectoryQuery(event.target.value)} /></label></div>
-        {visibleDrivers.length ? (
+        <div className="card-head"><div><span className="kicker">DRIVER MANAGEMENT</span><h2>Drivers{navIsLocked("drivers") ? "" : ` (${driversList.length})`}</h2></div><label className="global-search" style={{ maxWidth: 260 }}><span aria-hidden="true"><Icon name="search" size={16} /></span><input aria-label="Search drivers" placeholder="Filter drivers…" value={directoryQuery} onChange={event => setDirectoryQuery(event.target.value)} /></label></div>
+        {navIsLocked("drivers") ? <p className="muted">The driver CRM directory is part of the Premium plan. Every driver — licence, status and vehicle assignment — is still listed in Team &amp; roster, where assignments are managed.</p> : visibleDrivers.length ? (
           <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Driver</th><th scope="col">Phone</th><th scope="col">Licence</th><th scope="col">Verification</th><th scope="col">Assigned vehicles</th><th scope="col">Active routes</th><th scope="col">Status</th></tr></thead><tbody>
             {visibleDrivers.map(driver => <tr key={driver.id}>
               <td><div className="profile-chip"><span className="avatar">{driver.displayName.slice(0, 1).toUpperCase()}</span><div><strong>{driver.displayName}</strong></div></div></td>
@@ -536,7 +1168,67 @@ function App() {
             </tr>)}
           </tbody></table></div>
         ) : <Empty text={directoryQuery ? "No drivers match this filter." : "No drivers are registered for this SACCO."} />}
-        <p className="muted">Vehicle and route assignments, and driver suspension, are managed by your platform administrator through the creator console.</p>
+        <p className="muted">Vehicle assignments and driver suspension are managed from the Team &amp; roster section of this workspace.</p>
+      </section>
+      <section id="team" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Team and staff roster">
+        <div className="card-head"><div><span className="kicker">TEAM &amp; ROSTER</span><h2>Staff ({staffList.length})</h2></div><span className="fresh">{staffInvites.length ? `${staffInvites.length} invite${staffInvites.length === 1 ? "" : "s"} pending` : "No pending invites"}</span></div>
+        {staffError && <div className="notice error" role="alert">{staffError}</div>}
+        {staffList.length ? (
+          <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Member</th><th scope="col">Phone</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Driver access</th>{canManageStaff && <th scope="col">Actions</th>}</tr></thead><tbody>
+            {staffList.map(member => <tr key={member.userId}>
+              <td><div className="profile-chip"><span className="avatar">{member.displayName.slice(0, 1).toUpperCase()}</span><div><strong>{member.displayName}</strong>{member.isSelf && <small>You</small>}</div></div></td>
+              <td>{member.phone}</td>
+              <td><span className="badge">{member.role.replace(/_/g, " ")}</span></td>
+              <td><span className={`status-pill ${member.membershipStatus === "ACTIVE" ? "completed" : member.membershipStatus === "SUSPENDED" ? "critical" : "scheduled"}`}>{member.membershipStatus.replace("_", " ")}</span></td>
+              <td>{member.driver ? <div className="roster-driver"><code>{member.driver.licenseNo}</code>{member.driver.assignedVehicles.length ? <div className="roster-vehicles">{member.driver.assignedVehicles.map(vehicle => <span className="vehicle-chip" key={vehicle.id}>{vehicle.fleetNumber} ({vehicle.plateNumber}){canManageStaff && <button type="button" className="link" aria-label={`Unassign ${member.displayName} from ${vehicle.fleetNumber}`} onClick={() => void unassignDriver(vehicle.id, member.driver!.id)}>×</button>}</span>)}</div> : <small className="muted">No vehicle assigned</small>}</div> : <span className="muted">—</span>}</td>
+              {canManageStaff && <td><div className="inline-actions">
+                {!member.isSelf && member.membershipStatus === "ACTIVE" && <button type="button" className="action-button small" onClick={() => changeStaffStatus(member, "SUSPENDED")}>Suspend</button>}
+                {!member.isSelf && member.membershipStatus !== "ACTIVE" && <button type="button" className="action-button small" onClick={() => changeStaffStatus(member, "ACTIVE")}>Reinstate</button>}
+                {!member.isSelf && member.membershipStatus !== "REMOVED" && <button type="button" className="link" onClick={() => changeStaffStatus(member, "REMOVED")}>Remove</button>}
+                {member.isSelf && <small className="muted">Managed by another admin</small>}
+              </div></td>}
+            </tr>)}
+          </tbody></table></div>
+        ) : <Empty text="No staff members are registered yet. Create the first invite below." />}
+
+        {canManageStaff && <>
+          <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">STAFF ACCESS</span><h2>Invite a staff member</h2></div></div>
+          <form className="manage-form roster-invite-form" onSubmit={handleStaffInvite}>
+            <label>Role<select value={inviteDraft.role} onChange={event => setInviteDraft({ ...inviteDraft, role: event.target.value as StaffRole })}><option value="DISPATCHER">Dispatcher</option><option value="CONDUCTOR">Conductor</option><option value="TURNBOY">Turnboy / loader</option><option value="INSPECTOR">Inspector / supervisor</option><option value="DRIVER">Driver</option><option value="RELIEF_DRIVER">Relief driver</option></select></label>
+            <label>Full name<input required value={inviteDraft.displayName} onChange={event => setInviteDraft({ ...inviteDraft, displayName: event.target.value })} /></label>
+            <label>Phone<input required placeholder="07xx xxx xxx" value={inviteDraft.phone} onChange={event => setInviteDraft({ ...inviteDraft, phone: event.target.value })} /></label>
+            {(inviteDraft.role === "DRIVER" || inviteDraft.role === "RELIEF_DRIVER") && <label>Driving licence<input required value={inviteDraft.licenseNo} onChange={event => setInviteDraft({ ...inviteDraft, licenseNo: event.target.value })} /></label>}
+            <button disabled={inviteBusy || !workspaceLoaded}>{inviteBusy ? "Creating…" : "Create invite"}</button>
+          </form>
+          <p className="muted">The invite code works once, expires after 7 days, and can only be used by the phone number above. Staff activate it from the sign-in screen with a password of their choice. SMS delivery requires configured Africa&apos;s Talking credentials; otherwise share the code directly.</p>
+          {issuedInvite && <div className="issued-invite">
+            <strong>Invite for {issuedInvite.displayName} ({issuedInvite.role.replace("_", " ")})</strong>
+            <code className="invite-code">{issuedInvite.token}</code>
+            <div className="inline-actions"><button type="button" className="action-button small" onClick={() => void copyInviteCode(issuedInvite.token)}>Copy code</button><small>Expires {new Date(issuedInvite.expiresAt).toLocaleString("en-KE")}{issuedInvite.smsQueued ? " · queued for SMS" : ""}</small></div>
+          </div>}
+
+          <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">PENDING</span><h2>Unused invites ({staffInvites.length})</h2></div></div>
+          {staffInvites.length ? (
+            <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Phone</th><th scope="col">Invited by</th><th scope="col">Expires</th><th scope="col">Action</th></tr></thead><tbody>
+              {staffInvites.map(invite => <tr key={invite.id}>
+                <td><strong>{invite.displayName}</strong></td>
+                <td><span className="badge">{invite.role.replace(/_/g, " ")}</span></td>
+                <td>{invite.phoneMasked}</td>
+                <td>{invite.invitedByName ?? "—"}</td>
+                <td>{new Date(invite.expiresAt).toLocaleDateString("en-KE", { dateStyle: "medium" })}</td>
+                <td><button type="button" className="link" onClick={() => void revokeStaffInvite(invite)}>Revoke</button></td>
+              </tr>)}
+            </tbody></table></div>
+          ) : <Empty text="No invites are waiting to be activated." />}
+
+          <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">FLEET ROTATION</span><h2>Assign a driver to a vehicle</h2></div></div>
+          <form className="manage-form roster-invite-form" onSubmit={assignDriver}>
+            <label>Driver<select required value={assignmentDraft.driverId} onChange={event => setAssignmentDraft({ ...assignmentDraft, driverId: event.target.value })}><option value="">Select driver</option>{staffList.filter(member => member.driver && member.membershipStatus === "ACTIVE").map(member => <option key={member.driver!.id} value={member.driver!.id}>{member.displayName} · {member.driver!.licenseNo}</option>)}</select></label>
+            <label>Vehicle<select required value={assignmentDraft.vehicleId} onChange={event => setAssignmentDraft({ ...assignmentDraft, vehicleId: event.target.value })}><option value="">Select vehicle</option>{resources.vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>{vehicle.fleetNumber} · {vehicle.plateNumber}</option>)}</select></label>
+            <button disabled={loading || !assignmentDraft.driverId || !assignmentDraft.vehicleId}>Assign driver</button>
+          </form>
+        </>}
+        {!canManageStaff && <p className="muted">Dispatchers can view the roster and vehicle assignments. Invites, suspensions and removals are handled by the SACCO administrator.</p>}
       </section>
       <section id="passengers" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Passenger management">
         <div className="card-head"><div><span className="kicker">PASSENGER MANAGEMENT</span><h2>Passengers ({passengersList.length})</h2></div><span className="fresh">{passengersList.length ? `${passengersList.reduce((sum, p) => sum + p.totalTrips, 0)} lifetime trips` : "No trips yet"}</span></div>
@@ -557,7 +1249,7 @@ function App() {
       </section>
       <section id="routes" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">ROUTES & FARES</span><h2>Manage routes</h2></div></div><form className="manage-form" onSubmit={createRoute}><label>Route name<input required value={routeDraft.name} onChange={event => setRouteDraft({ ...routeDraft, name: event.target.value })} /></label><label>Origin<input required value={routeDraft.origin} onChange={event => setRouteDraft({ ...routeDraft, origin: event.target.value })} /></label><label>Destination<input required value={routeDraft.destination} onChange={event => setRouteDraft({ ...routeDraft, destination: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add route</button></form><div className="rows">{resources.routes.map(route => <div className="row route-row" key={route.id}><div><strong>{route.name}</strong><small>{route.origin} → {route.destination}</small><small>{route.stages?.map(stage => `${stage.sequence}. ${stage.name}`).join(" · ") || "Add stages below"}</small></div><i className={route.active ? "on" : "off"}>{route.active ? "Active" : "Inactive"}</i></div>)}</div><div className="form-grid"><form className="manage-form" onSubmit={addStage}><h3>Add route stage</h3><label>Route<select required value={stageDraft.routeId} onChange={event => setStageDraft({ ...stageDraft, routeId: event.target.value })}><option value="">Select route</option>{resources.routes.map(route => <option value={route.id} key={route.id}>{route.name}</option>)}</select></label><label>Stage name<input required value={stageDraft.name} onChange={event => setStageDraft({ ...stageDraft, name: event.target.value })} /></label><label>Sequence<input required type="number" min="1" value={stageDraft.sequence} onChange={event => setStageDraft({ ...stageDraft, sequence: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Add stage</button></form><form className="manage-form" onSubmit={addFare}><h3>Set fare</h3><label>Route<select required value={fareDraft.routeId} onChange={event => setFareDraft({ ...fareDraft, routeId: event.target.value, fromStageId: "", toStageId: "" })}><option value="">Select route</option>{resources.routes.map(route => <option value={route.id} key={route.id}>{route.name}</option>)}</select></label><label>Pickup<select required value={fareDraft.fromStageId} onChange={event => setFareDraft({ ...fareDraft, fromStageId: event.target.value })}><option value="">Select pickup</option>{selectedFareRoute?.stages?.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label><label>Destination<select required value={fareDraft.toStageId} onChange={event => setFareDraft({ ...fareDraft, toStageId: event.target.value })}><option value="">Select destination</option>{selectedFareRoute?.stages?.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label><label>Fare (KES)<input required type="number" min="0.01" step="0.01" value={fareDraft.amount} onChange={event => setFareDraft({ ...fareDraft, amount: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId}>Save fare</button></form></div></section>
       <section id="radar" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Fleet GPS radar">
-        <div className="card-head"><div><span className="kicker">DRIVER GPS REPORTS</span><h2>Fleet GPS Radar</h2></div><span className="fresh">{radarUpdatedAt ? `Checked ${new Date(radarUpdatedAt).toLocaleTimeString("en-KE")} · polls every 30s` : "GPS status unavailable"}</span></div>
+        <div className="card-head"><div><span className="kicker">DRIVER GPS REPORTS</span><h2>Buses on the map</h2></div><span className="fresh">{radarUpdatedAt ? `Checked ${new Date(radarUpdatedAt).toLocaleTimeString("en-KE")} · polls every 30s` : "GPS status unavailable"}</span></div>
         <Suspense fallback={<p role="status">Loading Leaflet map…</p>}>
           <LiveLeafletMap
             title="Live fleet map"
@@ -565,7 +1257,7 @@ function App() {
             saccoId={resources.sacco?.id ?? ""}
             apiBaseUrl={apiBaseUrl}
             token={sessionStorage.getItem("matatu_admin_token") ?? ""}
-            emptyMessage="No active fleet trips are currently reporting GPS."
+            emptyMessage="The map plots only boarding or in-transit trips whose driver is reporting GPS. Start the trip and keep the driver app open."
             tileUrl={import.meta.env.VITE_MAP_TILE_URL}
             tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
           />
@@ -599,11 +1291,11 @@ function App() {
               </div>;
             })}
           </div>
-        ) : <Empty text={radarError ? "Fleet GPS data could not be loaded." : "No active trips currently have GPS records for this SACCO."} />}
+        ) : <Empty text={radarError ? "Fleet GPS data could not be loaded." : "No boarding or in-transit trip has reported GPS for this SACCO yet. Drivers share location only while in transit."} />}
       </section>
       <section id="trips" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"}><div className="card-head"><div><span className="kicker">TRIP SCHEDULE</span><h2>Schedule a trip</h2></div></div><form className="manage-form" onSubmit={createTrip}><label>Route<select required value={tripDraft.routeId} onChange={event => setTripDraft({ ...tripDraft, routeId: event.target.value })}><option value="">Select route</option>{resources.routes.map(route => <option key={route.id} value={route.id}>{route.name}</option>)}</select></label><label>Vehicle<select required value={tripDraft.vehicleId} onChange={event => { const vehicleId = event.target.value; const vehicle = resources.vehicles.find(item => item.id === vehicleId); setTripDraft({ ...tripDraft, vehicleId, driverId: vehicle?.assignments?.[0]?.driverId ?? "" }); }}><option value="">Select vehicle</option>{resources.vehicles.map(vehicle => <option key={vehicle.id} value={vehicle.id}>{vehicle.fleetNumber} · {vehicle.plateNumber}</option>)}</select></label><label>Assigned driver<select required value={tripDraft.driverId} onChange={event => setTripDraft({ ...tripDraft, driverId: event.target.value })}><option value="">Select driver</option>{assignedDrivers.map(assignment => <option key={assignment.driverId} value={assignment.driverId}>{assignment.driver.user.displayName}</option>)}</select></label><label>Departure time<input required type="datetime-local" value={tripDraft.scheduledAt} onChange={event => setTripDraft({ ...tripDraft, scheduledAt: event.target.value })} /></label><button disabled={loading || !workspaceLoaded || !saccoId || assignedDrivers.length === 0}>Schedule trip</button></form><p className="muted">{assignedDrivers.length === 0 ? "Choose a vehicle with an assigned driver. Driver assignments are managed by your platform administrator." : "Only drivers already assigned to the selected vehicle can be scheduled."}</p></section>
       <section id="payments" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="M-Pesa payments">
-        <div className="card-head"><div><span className="kicker">M-PESA PAYMENTS</span><h2>Payment transactions</h2></div><label className="global-search" style={{ maxWidth: 240 }}><span aria-hidden="true">⌕</span><input aria-label="Search payments" placeholder="Search reference, passenger…" value={directoryQuery} onChange={event => setDirectoryQuery(event.target.value)} /></label></div>
+        <div className="card-head"><div><span className="kicker">M-PESA PAYMENTS</span><h2>Payment transactions</h2></div><label className="global-search" style={{ maxWidth: 240 }}><span aria-hidden="true"><Icon name="search" size={16} /></span><input aria-label="Search payments" placeholder="Search reference, passenger…" value={directoryQuery} onChange={event => setDirectoryQuery(event.target.value)} /></label></div>
         {paymentTotals ? (
           <section className="stats">
             <Stat label="Verified collections" value={formatMinor(paymentTotals.verifiedMinor, paymentTotals.currency)} total={null} note={`${paymentTotals.verifiedCount} verified transactions`} />
@@ -630,22 +1322,13 @@ function App() {
         ) : <Empty text={directoryQuery && paymentRows.length ? "No payments match this search." : "No payment transactions recorded for this SACCO yet."} />}
       </section>
       {user.role === "SACCO_ADMIN" && <section id="finance" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Financial split ledger">
-        <div className="card-head"><div><span className="kicker">FINANCIAL RECONCILIATION</span><h2>SACCO Split Ledger</h2></div></div>
+        <div className="card-head"><div><span className="kicker">FINANCIAL RECONCILIATION</span><h2>Money split</h2></div></div>
         <div className="stats">
           <Stat label="Owner payouts accrued (KES)" value={ledgerSummary ? (ledgerSummary.ownerPayoutMinor / 100).toLocaleString("en-KE") : "Unavailable"} total={null} ratio={ledgerSummary && ledgerSummary.ownerPayoutMinor > 0 ? ledgerSummary.payoutsSettledMinor / ledgerSummary.ownerPayoutMinor : null} note="Confirmed settlement against owner share" />
           <Stat label="Payouts settled (KES)" value={ledgerSummary ? (ledgerSummary.payoutsSettledMinor / 100).toLocaleString("en-KE") : "Unavailable"} total={null} note="B2C payouts confirmed with the provider" />
           <Stat label="SACCO revenue (KES)" value={ledgerSummary ? (ledgerSummary.saccoShareMinor / 100).toLocaleString("en-KE") : "Unavailable"} total={null} note="Management share accrued to the SACCO" />
           <Stat label="Platform fees (KES)" value={ledgerSummary ? (ledgerSummary.platformFeeMinor / 100).toLocaleString("en-KE") : "Unavailable"} total={null} note="Platform share accrued from completed trips" />
         </div>
-        <form className="manage-form" onSubmit={handleDisburse}>
-          <h3>Automated M-Pesa B2C Payout</h3>
-          <p className="notice">Payouts follow the server&apos;s PAYOUT_MODE. Simulated mode is development-only and never moves money or writes a ledger entry. Live mode submits the request to M-Pesa and settles only when the B2C result callback, or an operator reconciliation, confirms the outcome.</p>
-          <label>Recipient phone<input required placeholder="07xx xxx xxx" value={disburseDraft.phone} onChange={e => setDisburseDraft({ ...disburseDraft, phone: e.target.value })} /></label>
-          <label>Amount (KES)<input required type="number" min="1" value={disburseDraft.amount} onChange={e => setDisburseDraft({ ...disburseDraft, amount: e.target.value })} /></label>
-          <label>Payout type<select value={disburseDraft.accountType} onChange={e => setDisburseDraft({ ...disburseDraft, accountType: e.target.value as any })}><option value="VEHICLE_OWNER_PAYOUT">Vehicle owner earnings</option><option value="DRIVER_DAILY_ALLOWANCE">Driver daily wage</option></select></label>
-          <label>Remarks<input required value={disburseDraft.remarks} onChange={e => setDisburseDraft({ ...disburseDraft, remarks: e.target.value })} /></label>
-          <button disabled={loading || !workspaceLoaded || !saccoId}>Disburse via M-Pesa</button>
-        </form>
         <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">PAYOUT LIFECYCLE</span><h2>Recent Payouts</h2></div></div>
         {payoutsList.length ? (
           <div className="table-scroll"><table className="data-table"><thead><tr><th>Requested</th><th>Recipient</th><th>Type</th><th>Amount</th><th>Mode</th><th>Status</th><th>Action</th></tr></thead><tbody>{payoutsList.map(payout => <tr key={payout.id}>
@@ -654,16 +1337,87 @@ function App() {
             <td><span className="badge">{payout.accountType.replace(/_/g, " ")}</span></td>
             <td><strong>{payout.currency} {(payout.amountMinor / 100).toFixed(2)}</strong></td>
             <td>{payout.mode}</td>
-            <td><span className="badge">{payout.status.replace(/_/g, " ")}</span>{payout.resultDescription ? <><br /><small>{payout.resultDescription}</small></> : null}</td>
-            <td>{["PENDING", "RECONCILIATION_REQUIRED"].includes(payout.status)
-              ? <div className="inline-actions"><button type="button" disabled={reconcilingPayoutId === payout.id} onClick={() => void handleReconcilePayout(payout, "PAID")}>Mark paid</button><button type="button" className="link" disabled={reconcilingPayoutId === payout.id} onClick={() => void handleReconcilePayout(payout, "FAILED")}>Mark failed</button></div>
-              : <code>{payout.providerRef ?? "—"}</code>}</td>
+            <td><span className="badge">{payout.status.replace(/_/g, " ")}</span>{payout.approvalRequired && !payout.approvedAt && payout.status === "PENDING" ? <><br /><small>Awaiting second approval</small></> : null}{payout.resultDescription ? <><br /><small>{payout.resultDescription}</small></> : null}</td>
+            <td>{payout.approvalRequired && !payout.approvedAt && payout.status === "PENDING"
+              ? <div className="inline-actions"><button type="button" disabled={reconcilingPayoutId === payout.id || payout.requestedById === user.id} title={payout.requestedById === user.id ? "A payout must be approved by a different administrator" : undefined} onClick={() => void handleApprovePayout(payout)}>Approve</button><button type="button" className="link" disabled={reconcilingPayoutId === payout.id} onClick={() => void handleReconcilePayout(payout, "FAILED")}>Mark failed</button></div>
+              : ["PENDING", "RECONCILIATION_REQUIRED"].includes(payout.status)
+                ? <div className="inline-actions"><button type="button" disabled={reconcilingPayoutId === payout.id} onClick={() => void handleReconcilePayout(payout, "PAID")}>Mark paid</button><button type="button" className="link" disabled={reconcilingPayoutId === payout.id} onClick={() => void handleReconcilePayout(payout, "FAILED")}>Mark failed</button></div>
+                : <code>{payout.providerRef ?? "—"}</code>}</td>
           </tr>)}</tbody></table></div>
         ) : <Empty text="No payouts have been requested for this SACCO yet." />}
-        <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">LEDGER HISTORY</span><h2>Disbursement & Revenue Trail</h2></div></div>
+        <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">LEDGER HISTORY</span><h2>Money history</h2></div></div>
         {ledgerEntries.length ? (
           <div className="table-scroll"><table className="data-table"><thead><tr><th>Date</th><th>Ref</th><th>Type</th><th>Amount</th></tr></thead><tbody>{ledgerEntries.map(e => <tr key={e.id}><td>{new Date(e.createdAt).toLocaleString("en-KE")}</td><td><code>{e.reference}</code></td><td><span className="badge">{e.accountType.replace(/_/g, " ")}</span></td><td><strong>{e.currency} {(e.amountMinor / 100).toFixed(2)}</strong></td></tr>)}</tbody></table></div>
         ) : <Empty text="No ledger disbursements recorded yet." />}
+      </section>}
+      {user.role === "SACCO_ADMIN" && <section id="mpesa" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="M-Pesa integration">
+        <div className="card-head"><div><span className="kicker">M-PESA INTEGRATION</span><h2>Your Daraja account</h2></div><span className="fresh">{mpesaSummary ? `${mpesaSummary.state} · ${mpesaSummary.environment} · ${mpesaSummary.source}` : "Not loaded"}</span></div>
+        {mpesaSummary?.source === "platform" ? <p className="notice">This workspace is still using the platform&apos;s development credentials. Save your own Daraja app so passenger payments settle into your short code.</p> : null}
+        {mpesaSummary?.source === "none" ? <p className="notice">No M-Pesa account is configured for this SACCO. Passenger checkout stays unavailable until a Daraja app is saved below.</p> : null}
+        {mpesaSummary?.state === "DISABLED" ? <p className="notice">M-Pesa is disabled for this SACCO. New STK and payout requests are refused until the account is saved again.</p> : null}
+        {mpesaSummary ? <div className="stats">
+          <Stat label="Short code" value={mpesaSummary.shortCode ?? "Not set"} total={null} note={mpesaSummary.shortCodeType === "TILL" ? "Buy Goods (Till)" : "PayBill"} />
+          <Stat label="STK passkey" value={mpesaSummary.hasPasskey ? "Configured" : "Missing"} total={null} note="Required for passenger checkout" />
+          <Stat label="Payout credentials" value={mpesaSummary.hasPayoutCredentials ? "Configured" : "Missing"} total={null} note="Required for B2C disbursements" />
+          <Stat label="Last credential check" value={mpesaSummary.verifiedAt ? new Date(mpesaSummary.verifiedAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" }) : "Never"} total={null} note={mpesaSummary.verificationError ?? "Daraja OAuth self-check"} />
+        </div> : null}
+        {mpesaEditing ? <form className="manage-form" onSubmit={saveMpesaAccount}>
+          <h3>Daraja credentials</h3>
+          <p className="notice">Secrets are encrypted at rest and write-only: they are never displayed after saving. Changing them requires an authenticator step-up.</p>
+          <label>Environment<select value={mpesaDraft.environment} onChange={event => setMpesaDraft({ ...mpesaDraft, environment: event.target.value as "sandbox" | "production" })}><option value="sandbox">Sandbox</option><option value="production">Production</option></select></label>
+          <label>Short code<input required inputMode="numeric" pattern="\d{5,7}" placeholder="174379" value={mpesaDraft.shortCode} onChange={event => setMpesaDraft({ ...mpesaDraft, shortCode: event.target.value })} /></label>
+          <label>Short code type<select value={mpesaDraft.shortCodeType} onChange={event => setMpesaDraft({ ...mpesaDraft, shortCodeType: event.target.value as MpesaShortCodeType })}><option value="PAYBILL">PayBill</option><option value="TILL">Buy Goods (Till)</option></select></label>
+          <label>Consumer key<input required autoComplete="off" value={mpesaDraft.consumerKey} onChange={event => setMpesaDraft({ ...mpesaDraft, consumerKey: event.target.value })} /></label>
+          <label>Consumer secret<input required type="password" autoComplete="new-password" value={mpesaDraft.consumerSecret} onChange={event => setMpesaDraft({ ...mpesaDraft, consumerSecret: event.target.value })} /></label>
+          <label>Lipa na M-Pesa passkey<input required type="password" autoComplete="new-password" value={mpesaDraft.passkey} onChange={event => setMpesaDraft({ ...mpesaDraft, passkey: event.target.value })} /></label>
+          <label>B2C initiator name (optional)<input autoComplete="off" placeholder="Payouts stay disabled without it" value={mpesaDraft.initiatorName} onChange={event => setMpesaDraft({ ...mpesaDraft, initiatorName: event.target.value })} /></label>
+          <label>B2C security credential (optional)<input type="password" autoComplete="new-password" placeholder="Encrypted initiator password" value={mpesaDraft.securityCredential} onChange={event => setMpesaDraft({ ...mpesaDraft, securityCredential: event.target.value })} /></label>
+          <div className="inline-actions"><button disabled={mpesaBusy || !saccoId}>{mpesaBusy ? "Saving…" : "Save M-Pesa account"}</button><button type="button" className="link" disabled={mpesaBusy} onClick={() => { setMpesaEditing(false); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); }}>Cancel</button></div>
+        </form> : <div className="inline-actions" style={{ marginTop: "0.75rem" }}>
+          <button type="button" disabled={mpesaBusy || !saccoId} onClick={() => { setMpesaEditing(true); setMpesaError(null); setMpesaNotice(null); }}>{mpesaSummary?.configured ? "Replace Daraja credentials" : "Add Daraja credentials"}</button>
+          <span className="muted">Saved secrets stay hidden. Credentials are entered only when you replace them.</span>
+        </div>}
+        {mpesaError ? <p className="notice" role="alert">{mpesaError}</p> : null}
+        {mpesaNotice ? <p className="notice" role="status">{mpesaNotice}</p> : null}
+        <div className="inline-actions" style={{ marginTop: "0.75rem" }}>
+          <button type="button" disabled={mpesaBusy || !mpesaSummary?.configured} onClick={() => void probeSaccoMpesa()}>Check credentials</button>
+          <button type="button" disabled={mpesaBusy || mpesaSummary?.source !== "tenant"} onClick={() => void registerC2bUrls()}>Register C2B URLs</button>
+          <button type="button" className="link" disabled={mpesaBusy || mpesaSummary?.source !== "tenant" || mpesaSummary?.state !== "ACTIVE"} onClick={() => void disableSaccoMpesa()}>Disable M-Pesa</button>
+        </div>
+        {mpesaProbe ? <p className="muted">{mpesaProbe.ok ? "Daraja accepted the credentials." : "Daraja did not accept the credentials."} {mpesaProbe.message}</p> : null}
+        <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">DAILY SETTLEMENT</span><h2>Reconciliation statement</h2></div>
+          <label className="global-search" style={{ maxWidth: 200 }}><select aria-label="Reconciliation window" value={reconciliationDays} onChange={event => { const days = Number(event.target.value); setReconciliationDays(days); void refreshReconciliation(days); }}><option value={7}>Last 7 days</option><option value={14}>Last 14 days</option><option value={30}>Last 30 days</option></select></label>
+        </div>
+        {reconciliationError ? <p className="notice" role="alert">{reconciliationError}</p> : null}
+        {reconciliation ? <>
+          <div className="stats">
+            <Stat label="Verified collections (KES)" value={formatMinor(reconciliation.totals.verifiedMinor, reconciliation.totals.currency)} total={null} note={`${reconciliation.totals.verifiedCount} confirmed payments`} />
+            <Stat label="Cash walk-ins (KES)" value={formatMinor(reconciliation.totals.cashMinor, reconciliation.totals.currency)} total={null} note="Counter collections" />
+            <Stat label="Payouts paid (KES)" value={formatMinor(reconciliation.totals.payoutsPaidMinor, reconciliation.totals.currency)} total={null} note={`${formatMinor(reconciliation.totals.payoutsPendingMinor, reconciliation.totals.currency)} still pending`} />
+            <Stat label="Open exceptions" value={reconciliation.reconciliation.openEvents.length} total={null} note={`${reconciliation.reconciliation.pendingPayouts.length} payouts awaiting settlement`} />
+          </div>
+          <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Date (EAT)</th><th scope="col">Collected</th><th scope="col">Pending</th><th scope="col">Failed</th><th scope="col">Refunded</th><th scope="col">Payouts paid</th><th scope="col">Payouts pending</th></tr></thead><tbody>
+            {reconciliation.days.map(day => <tr key={day.date}><td>{day.date}</td><td><strong>{formatMinor(day.verifiedMinor, reconciliation.totals.currency)}</strong><br /><small className="muted">{day.verifiedCount} payments</small></td><td>{day.pendingCount}<br /><small className="muted">{formatMinor(day.pendingMinor, reconciliation.totals.currency)}</small></td><td>{day.failedCount}</td><td>{formatMinor(day.refundedMinor, reconciliation.totals.currency)}</td><td>{formatMinor(day.payoutsPaidMinor, reconciliation.totals.currency)}</td><td>{formatMinor(day.payoutsPendingMinor, reconciliation.totals.currency)}</td></tr>)}
+          </tbody></table></div>
+          <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">EXCEPTIONS</span><h2>Payments to check</h2></div><span className="count">{reconciliation.reconciliation.openEvents.length}</span></div>
+          {reconciliation.reconciliation.openEvents.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Received</th><th scope="col">Provider</th><th scope="col">Type</th><th scope="col">Reference</th><th scope="col">Amount</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead><tbody>
+            {reconciliation.reconciliation.openEvents.map(event => <tr key={event.id}>
+              <td>{new Date(event.receivedAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</td>
+              <td><span className="badge">{event.provider.replace(/_/g, " ")}</span></td>
+              <td>{event.eventType.replace(/_/g, " ")}</td>
+              <td>{event.reference !== null ? <code>{String(event.reference)}</code> : "—"}</td>
+              <td>{typeof event.amountMinor === "number" ? formatMinor(event.amountMinor, "KES") : event.amountKes !== null ? `${String(event.amountKes)} KES` : "—"}</td>
+              <td>{event.resultCode !== null ? String(event.resultCode) : "—"}</td>
+              <td>{event.reason !== null ? String(event.reason) : "—"}</td>
+            </tr>)}
+          </tbody></table></div> : <Empty text="No unmatched or ambiguous callbacks in this window." />}
+          {reconciliation.reconciliation.pendingPayouts.length ? <>
+            <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">PAYOUT QUEUE</span><h2>Awaiting settlement</h2></div></div>
+            <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Requested</th><th scope="col">Type</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Approval</th></tr></thead><tbody>
+              {reconciliation.reconciliation.pendingPayouts.map(payout => <tr key={payout.id}><td>{new Date(payout.requestedAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</td><td><span className="badge">{payout.accountType.replace(/_/g, " ")}</span></td><td><strong>{payout.currency} {(payout.amountMinor / 100).toFixed(2)}</strong></td><td>{payout.status.replace(/_/g, " ")}</td><td>{payout.approvalRequired ? "Second admin required" : "Not required"}</td></tr>)}
+            </tbody></table></div>
+          </> : null}
+        </> : <p className="muted">Settlement statement unavailable.</p>}
       </section>}
       {user.role === "SACCO_ADMIN" && <section id="refunds" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Passenger refund review">
         <div className="card-head"><div><span className="kicker">PASSENGER REFUNDS</span><h2>Refund review queue</h2></div><span className="count">{refundQueue.length}</span></div>
@@ -789,7 +1543,7 @@ function App() {
       </section>
       <section id="trip-roster" className={workspaceLoaded ? "card dashboard-section" : "card dashboard-section loading-hidden"} aria-label="Scheduled trips">
         <div className="card-head"><div><span className="kicker">OPERATIONS</span><h2>Scheduled trips</h2></div><span className="count">{visibleTrips.length}</span></div>
-        {visibleTrips.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Departure</th><th scope="col">Route</th><th scope="col">Vehicle</th><th scope="col">Driver</th><th scope="col">Status</th><th scope="col">Manifest</th></tr></thead><tbody>{visibleTrips.map(trip => <tr key={trip.id}><td>{new Date(trip.scheduledAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</td><td>{resources.routes.find(route => route.id === trip.routeId)?.name ?? trip.routeId}</td><td>{resources.vehicles.find(vehicle => vehicle.id === trip.vehicleId)?.plateNumber ?? trip.vehicleId}</td><td>{resources.vehicles.flatMap(vehicle => vehicle.assignments ?? []).find(assignment => assignment.driverId === trip.driverId)?.driver.user.displayName ?? trip.driverId}</td><td><span className={`status-pill ${trip.status.toLowerCase()}`}>{trip.status.replace("_", " ")}</span></td><td><button type="button" className="action-button small" onClick={() => void viewManifest(trip.id)} disabled={manifestLoading}>Manifest</button></td></tr>)}</tbody></table></div> : <Empty text={query ? "No trips match this search." : "No trips have been scheduled."} />}
+        {visibleTrips.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th scope="col">Departure</th><th scope="col">Route</th><th scope="col">Vehicle</th><th scope="col">Driver</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody>{visibleTrips.map(trip => <tr key={trip.id}><td>{new Date(trip.scheduledAt).toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" })}</td><td>{resources.routes.find(route => route.id === trip.routeId)?.name ?? trip.routeId}</td><td>{resources.vehicles.find(vehicle => vehicle.id === trip.vehicleId)?.plateNumber ?? trip.vehicleId}</td><td>{resources.vehicles.flatMap(vehicle => vehicle.assignments ?? []).find(assignment => assignment.driverId === trip.driverId)?.driver.user.displayName ?? trip.driverId}</td><td><span className={`status-pill ${trip.status.toLowerCase()}`}>{trip.status.replace("_", " ")}</span></td><td><div className="inline-actions"><button type="button" className="action-button small" onClick={() => void viewManifest(trip.id)} disabled={manifestLoading}>Manifest</button>{["SCHEDULED", "BOARDING"].includes(trip.status) && <button type="button" className="action-button small danger" onClick={() => void cancelTrip(trip.id)} disabled={cancellingTripId === trip.id}>{cancellingTripId === trip.id ? "Cancelling…" : "Cancel trip"}</button>}</div></td></tr>)}</tbody></table></div> : <Empty text={query ? "No trips match this search." : "No trips have been scheduled."} />}
         {selectedManifest && (
           <div className="manifest-modal" role="dialog" aria-label="Trip Passenger Manifest">
             <div className="manifest-box">
@@ -829,6 +1583,7 @@ function App() {
       </section>
       <section id="support" className="card support-panel" aria-labelledby="support-title">
         <div className="card-head"><div><span className="kicker">PREFERENCES & GUIDANCE</span><h2 id="support-title">Settings & help</h2></div></div>
+        <InstallApp appName="Matatu OS SACCO Admin" className="support-install" />
         <div className="support-grid">
           <div className="support-card">
             <label htmlFor="depth-mode">Interface depth</label>
@@ -842,11 +1597,90 @@ function App() {
             <p>{user.displayName} · {user.role.replace("_", " ")}</p>
             <p>Workspace data is scoped to the SACCO selected above. Sign out from the sidebar when using a shared device.</p>
           </div>
+          <div className="support-card mfa-card" id="mfa">
+            <strong>Two-factor authentication</strong>
+            {mfaStatusError ? <p role="alert">{mfaStatusError}</p> : mfaStatus?.verified ? (
+              <>
+                <p>An authenticator app is enrolled. M-Pesa disbursements can require a fresh code when enforcement is enabled.</p>
+                {mfaNotice && <p className="notice success" role="status">{mfaNotice}</p>}
+                {recoveryCodes ? (
+                  <div className="mfa-recovery">
+                    <p>Store these single-use recovery codes somewhere safe. Each one works once if you lose your authenticator, and this is the only time they are shown.</p>
+                    <ol className="mfa-recovery-codes">
+                      {recoveryCodes.map((recoveryCode, index) => <li key={recoveryCode}><span>{index + 1}.</span><code>{recoveryCode}</code></li>)}
+                    </ol>
+                    <div className="mfa-form-actions">
+                      <button type="button" onClick={() => void copyRecoveryCodes()}>{recoveryCopied ? "Copied" : "Copy all codes"}</button>
+                      <button type="button" className="secondary" onClick={() => { setRecoveryCodes(null); setMfaNotice(null); }}>I have saved them</button>
+                    </div>
+                    {mfaIssue && <p className="error" role="alert">{mfaIssue}</p>}
+                  </div>
+                ) : (
+                  <>
+                    <p className="mfa-recovery-count">Recovery codes: <strong>{mfaStatus.recoveryCodes.remaining}</strong> of {mfaStatus.recoveryCodes.total} remaining{mfaStatus.recoveryCodes.remaining === 0 ? " — replace the set before you need it." : "."}</p>
+                    {!removingMfa ? (
+                      <div className="mfa-form-actions">
+                        <button type="button" className="secondary" onClick={() => { setRemovingMfa(true); setMfaCode(""); setMfaIssue(null); }}>Remove authenticator</button>
+                      </div>
+                    ) : (
+                      <form className="mfa-form" onSubmit={disableMfa}>
+                        <label>Authenticator or recovery code<input autoComplete="one-time-code" maxLength={12} placeholder="6-digit code or XXXX-XXXX" value={mfaCode} onChange={event => setMfaCode(event.target.value.toUpperCase().replace(/[^0-9A-Z-]/g, "").slice(0, 12))} required /></label>
+                        <small>Lost your authenticator? Enter one saved recovery code to switch MFA off, then enroll a new device.</small>
+                        {mfaIssue && <p className="error" role="alert">{mfaIssue}</p>}
+                        <div className="mfa-form-actions">
+                          <button disabled={mfaBusy || mfaCode.trim().length < 6}>{mfaBusy ? "Removing…" : "Remove authenticator"}</button>
+                          <button type="button" className="secondary" onClick={() => { setRemovingMfa(false); setMfaCode(""); setMfaIssue(null); }}>Keep it</button>
+                        </div>
+                      </form>
+                    )}
+                    <details className="mfa-regenerate">
+                      <summary>Replace recovery codes</summary>
+                      <p>Enter a current 6-digit authenticator code to issue a new set. The codes you have now stop working immediately.</p>
+                      <form className="mfa-form" onSubmit={regenerateRecoveryCodes}>
+                        <label>Current 6-digit code<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={regenerateCode} onChange={event => setRegenerateCode(event.target.value.replace(/\D/g, ""))} required /></label>
+                        {mfaIssue && <p className="error" role="alert">{mfaIssue}</p>}
+                        <div className="mfa-form-actions">
+                          <button disabled={mfaBusy || regenerateCode.length < 6}>{mfaBusy ? "Replacing…" : "Issue new codes"}</button>
+                        </div>
+                      </form>
+                    </details>
+                  </>
+                )}
+              </>
+            ) : !mfaEnrollment ? (
+              <>
+                <p>{mfaStatus?.enrolled ? "Your previous enrollment was not completed. Restart setup to finish pairing your authenticator app." : "Pair an authenticator app so a stolen password alone cannot release M-Pesa payouts."}</p>
+                {mfaNotice && <p className="notice success" role="status">{mfaNotice}</p>}
+                <button type="button" onClick={() => void startMfaEnrollment()} disabled={mfaBusy}>{mfaBusy ? "Preparing…" : mfaStatus?.enrolled ? "Restart authenticator setup" : "Set up authenticator"}</button>
+                {mfaIssue && <p className="error" role="alert">{mfaIssue}</p>}
+              </>
+            ) : (
+              <>
+                <p>Scan this code with Google Authenticator, Authy, or 1Password, then enter the 6-digit code it shows.</p>
+                <div className="mfa-qr">
+                  <QRCodeSVG value={mfaEnrollment.otpauthUri} size={172} level="M" marginSize={2} title="Authenticator enrollment QR code" />
+                </div>
+                <details className="mfa-manual">
+                  <summary>Can't scan? Enter the key manually</summary>
+                  <code className="mfa-secret">{formatSecret(mfaEnrollment.secret)}</code>
+                  <p className="mfa-uri"><a href={mfaEnrollment.otpauthUri}>Open provisioning link</a></p>
+                </details>
+                <form className="mfa-form" onSubmit={confirmMfaEnrollment}>
+                  <label>6-digit code<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={mfaCode} onChange={event => setMfaCode(event.target.value.replace(/\D/g, ""))} required /></label>
+                  {mfaIssue && <p className="error" role="alert">{mfaIssue}</p>}
+                  <div className="mfa-form-actions">
+                    <button disabled={mfaBusy || mfaCode.length < 6}>{mfaBusy ? "Verifying…" : "Verify & enable"}</button>
+                    <button type="button" className="secondary" onClick={() => { setMfaEnrollment(null); setMfaCode(""); setMfaIssue(null); }}>Cancel</button>
+                  </div>
+                </form>
+              </>
+            )}
+          </div>
         </div>
         <div className="help-list">
-          <details><summary>Why is the fleet radar not a map?</summary><p>It reports the latest trip location and freshness from assigned drivers. No location is simulated; the current dashboard uses periodic refresh.</p></details>
-          <details><summary>Where do I check payments and collections?</summary><p>The financial ledger shows recorded entries. It is not a daily reconciliation report, and unmatched provider callbacks still need operator follow-up.</p></details>
-          <details><summary>Why can’t I see or edit some records?</summary><p>Access depends on your role and active SACCO membership. Confirm the selected SACCO and ask your platform administrator to review your membership if access is missing.</p></details>
+          <details><summary>Where do I check payments and collections?</summary><p>Open <strong>Payment transactions</strong> under M-Pesa payments. It shows verified collections, the M-Pesa versus walk-in cash split, pending amounts and every booking, M-Pesa receipt and status. As SACCO administrator, <strong>SACCO Split Ledger</strong>, <strong>Reconciliation statement</strong>, <strong>Recent Payouts</strong> and the <strong>Refund review queue</strong> below it show how money split, settled and what still needs follow-up. Only a server-confirmed Daraja callback counts as verified; an M-Pesa SMS alone is not proof.</p></details>
+          <details><summary>Why can’t I see or edit some records?</summary><p>Every list is scoped to the SACCO loaded in the workspace and to your role. SACCO administrators manage staff, M-Pesa setup, the ledger, refunds and payouts; dispatchers can view the roster and operations but cannot invite, suspend or remove staff. Ledger entries, provider callbacks and audit history record what happened and are read-only — corrections happen through a refund, a reconciliation action or a new transaction, never by editing history. If a section is missing, confirm the selected SACCO and ask a platform administrator to review your membership.</p></details>
+          <details><summary>Why is the fleet radar not on the map?</summary><p>The map plots a vehicle only while its trip is <strong>BOARDING</strong> or <strong>IN_TRANSIT</strong> and the assigned driver has reported GPS. Drivers share location only in transit, with browser location permission and the driver app open; conductors never report GPS. Check the Fresh GPS / Stale GPS / No GPS label on each radar card, confirm the driver has started the trip, and allow up to 30 seconds for the next refresh. No position is ever simulated.</p></details>
         </div>
       </section>
     </main>
@@ -871,6 +1705,18 @@ function formatMinor(amountMinor: number, currency: string | null) {
   const formatted = (amountMinor / 100).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (currency) return `${currency} ${formatted}`;
   return amountMinor === 0 ? "0.00" : `${formatted} (mixed currencies)`;
+}
+const STEP_UP_PURPOSE: Record<MfaScope, string> = {
+  "finance.disburse": "release this payout",
+  "payments.integration.probe": "run the M-Pesa credential check",
+  "payments.credentials.manage": "change this SACCO's M-Pesa setup",
+  "staff.manage": "change staff access",
+  "platform.provision": "provision this SACCO",
+  "billing.subscribe": "pay for Premium"
+};
+
+function formatSecret(secret: string) {
+  return secret.match(/.{1,4}/g)?.join(" ") ?? secret;
 }
 function formatRange(range: OperationsAnalytics["range"]) {
   const start = new Date(range.from).toLocaleDateString("en-KE", { dateStyle: "medium" });

@@ -30,6 +30,7 @@ jobs:
       NODE_ENV: test
       DATABASE_URL: postgresql://matatu_dev:matatu_dev@127.0.0.1:5432/matatu_os?schema=public
       JWT_SECRET: ci-only-jwt-secret-0123456789abcdef0123456789abcdef
+      FIELD_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       WEB_ORIGIN: http://127.0.0.1:3001
       PAYOUT_MODE: simulated
     steps:
@@ -43,10 +44,14 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Audit production dependency advisories
+        run: pnpm audit --prod --audit-level high
       - name: Generate Prisma client
         run: pnpm exec prisma generate --schema prisma/schema.prisma
       - name: Apply database migrations
         run: pnpm exec prisma migrate deploy --schema prisma/schema.prisma
+      - name: Check schema and migrations agree
+        run: pnpm exec prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
       - name: Typecheck
         run: pnpm -r typecheck
       - name: Test

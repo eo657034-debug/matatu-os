@@ -11,7 +11,7 @@ import { publishSaccoEvent } from "../../realtime/socket.js";
 const incidentCreateSchema = z.object({
   tripId: z.string().optional(),
   vehicleId: z.string().optional(),
-  category: z.enum(["ACCIDENT", "BREAKDOWN", "OVER_SPEEDING", "POLICE_STOPPAGE", "PASSENGER_DISPUTE", "MEDICAL_EMERGENCY", "OTHER"]),
+  category: z.enum(["ACCIDENT", "BREAKDOWN", "OVER_SPEEDING", "POLICE_STOPPAGE", "PASSENGER_DISPUTE", "MEDICAL_EMERGENCY", "VEHICLE_DEFECT", "OTHER"]),
   severity: z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]).default("MEDIUM"),
   description: z.string().trim().min(5).max(1000),
   latitude: z.number().finite().gte(-90).lte(90).optional(),

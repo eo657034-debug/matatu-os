@@ -46,16 +46,22 @@ function postStkCallback(payload: object) {
   return request.send(payload);
 }
 
-function postC2bConfirmation(payload: object) {
-  let request = app.post("/api/v1/payments/mpesa/c2b/confirmation");
+interface CallbackScope { saccoId: string; token: string }
+
+function callbackQuery(scope?: CallbackScope): string {
+  return scope ? `?saccoId=${encodeURIComponent(scope.saccoId)}&token=${encodeURIComponent(scope.token)}` : "";
+}
+
+function postC2bConfirmation(payload: object, scope?: CallbackScope) {
+  let request = app.post(`/api/v1/payments/mpesa/c2b/confirmation${callbackQuery(scope)}`);
   if (env.MPESA_CALLBACK_TOKEN) {
     request = request.set("Authorization", `Bearer ${env.MPESA_CALLBACK_TOKEN}`);
   }
   return request.send(payload);
 }
 
-function postC2bValidation(payload: object) {
-  let request = app.post("/api/v1/payments/mpesa/c2b/validation");
+function postC2bValidation(payload: object, scope?: CallbackScope) {
+  let request = app.post(`/api/v1/payments/mpesa/c2b/validation${callbackQuery(scope)}`);
   if (env.MPESA_CALLBACK_TOKEN) {
     request = request.set("Authorization", `Bearer ${env.MPESA_CALLBACK_TOKEN}`);
   }
@@ -215,14 +221,33 @@ async function createRatingFixture(status: "COMPLETED" | "SCHEDULED" = "COMPLETE
   return { trip, booking };
 }
 
-async function withC2bShortCode<T>(run: (shortCode: string) => Promise<T>): Promise<T> {
-  const configuredShortCode = env.MPESA_SHORT_CODE;
-  const shortCode = configuredShortCode ?? "ITEST-SHORT-CODE";
-  if (!configuredShortCode) env.MPESA_SHORT_CODE = shortCode;
+/**
+ * Binds a throwaway, encrypted M-Pesa account to the fixture SACCO so tenant-scoped callbacks can
+ * be exercised. Removed in `finally`, so the shared fixture is left exactly as it was found.
+ */
+async function withTenantMpesa<T>(saccoId: string, run: (scope: CallbackScope & { shortCode: string }) => Promise<T>): Promise<T> {
+  const { createHash } = await import("node:crypto");
+  const { encryptField } = await import("../security/fieldCrypto.js");
+  const token = `itest-token-${randomUUID()}`;
+  const shortCode = `1${randomUUID().replace(/\D/g, "").padEnd(6, "0").slice(0, 6)}`;
+  await prisma.saccoMpesaAccount.create({
+    data: {
+      saccoId,
+      environment: "sandbox",
+      shortCode,
+      shortCodeType: "PAYBILL",
+      consumerKeyEnc: encryptField(`itest-key-${saccoId}`, "mpesa:consumerKey"),
+      consumerSecretEnc: encryptField(`itest-secret-${saccoId}`, "mpesa:consumerSecret"),
+      passkeyEnc: encryptField(`itest-passkey-${saccoId}`, "mpesa:passkey"),
+      callbackTokenEnc: encryptField(token, "mpesa:callbackToken"),
+      callbackTokenHash: createHash("sha256").update(token).digest("hex"),
+      state: "ACTIVE"
+    }
+  });
   try {
-    return await run(shortCode);
+    return await run({ saccoId, token, shortCode });
   } finally {
-    env.MPESA_SHORT_CODE = configuredShortCode;
+    await prisma.saccoMpesaAccount.deleteMany({ where: { saccoId } });
   }
 }
 
@@ -313,6 +338,24 @@ after(async () => {
     const saccoId = integrationSaccoId;
     if (saccoId) {
       await prisma.paymentEvent.deleteMany({ where: { providerEventId: { in: integrationPaymentEventIds } } });
+      const paymentIds = await prisma.payment.findMany({
+        where: { booking: { trip: { saccoId } } },
+        select: { id: true }
+      });
+      const bookingIds = await prisma.booking.findMany({
+        where: { trip: { saccoId } },
+        select: { id: true }
+      });
+      await prisma.outboxMessage.deleteMany({
+        where: {
+          dedupeKey: {
+            in: [
+              ...paymentIds.map((payment) => `ticket-sms:${payment.id}`),
+              ...bookingIds.map((booking) => `walkin-receipt:${booking.id}`)
+            ]
+          }
+        }
+      });
       await prisma.payment.deleteMany({ where: { booking: { trip: { saccoId } } } });
       await prisma.booking.deleteMany({ where: { trip: { saccoId } } });
       await prisma.trip.deleteMany({ where: { saccoId } });
@@ -493,15 +536,17 @@ test("M-Pesa STK callback with the wrong amount stays pending for reconciliation
 
 test("M-Pesa C2B confirmation settles a held booking and replays idempotently", async () => {
   if (!dbAvailable) return;
-  await withC2bShortCode(async (shortCode) => {
+  const saccoId = world.saccoId;
+  assert.ok(saccoId);
+  await withTenantMpesa(saccoId, async (scope) => {
     const fixture = await createC2bCallbackFixture();
     const payload = c2bConfirmationPayload({
       transactionId: fixture.transactionId,
       billReference: fixture.booking.reference,
-      shortCode
+      shortCode: scope.shortCode
     });
 
-    const callback = await postC2bConfirmation(payload);
+    const callback = await postC2bConfirmation(payload, scope);
     assert.equal(callback.status, 200, JSON.stringify(callback.body));
     assert.equal(callback.body.ResultCode, 0);
 
@@ -522,7 +567,7 @@ test("M-Pesa C2B confirmation settles a held booking and replays idempotently", 
     assert.equal(event.paymentId, payment.id);
     assert.equal(await prisma.financialLedgerEntry.count({ where: { paymentId: payment.id } }), 3);
 
-    const replay = await postC2bConfirmation(payload);
+    const replay = await postC2bConfirmation(payload, scope);
     assert.equal(replay.status, 200, JSON.stringify(replay.body));
     assert.equal(await prisma.payment.count({ where: { bookingId: fixture.booking.id } }), 1);
     assert.equal(await prisma.paymentEvent.count({ where: { providerEventId: fixture.providerEventId } }), 1);
@@ -532,45 +577,50 @@ test("M-Pesa C2B confirmation settles a held booking and replays idempotently", 
 
 test("M-Pesa C2B confirmation retains an unknown booking reference for reconciliation", async () => {
   if (!dbAvailable) return;
-  const transactionId = `ITEST${randomUUID().replace(/\D/g, "").slice(0, 12).padEnd(12, "0")}`;
-  const providerEventId = `c2b:${transactionId}`;
-  integrationPaymentEventIds.push(providerEventId);
-  const callback = await postC2bConfirmation(c2bConfirmationPayload({
-    transactionId,
-    billReference: `ITEST-UNKNOWN-${randomUUID()}`,
-    shortCode: env.MPESA_SHORT_CODE ?? "ITEST-SHORT-CODE"
-  }));
+  const saccoId = world.saccoId;
+  assert.ok(saccoId);
+  await withTenantMpesa(saccoId, async (scope) => {
+    const transactionId = `ITEST${randomUUID().replace(/\D/g, "").slice(0, 12).padEnd(12, "0")}`;
+    const providerEventId = `c2b:${transactionId}`;
+    integrationPaymentEventIds.push(providerEventId);
+    const callback = await postC2bConfirmation(c2bConfirmationPayload({
+      transactionId,
+      billReference: `ITEST-UNKNOWN-${randomUUID()}`,
+      shortCode: scope.shortCode
+    }), scope);
 
-  assert.equal(callback.status, 200, JSON.stringify(callback.body));
-  assert.match(callback.body.ResultDesc, /reconciliation required/i);
-  const event = await prisma.paymentEvent.findUniqueOrThrow({ where: { providerEventId } });
-  assert.equal(event.provider, "MPESA_C2B");
-  assert.equal(event.eventType, "UNMATCHED_REFERENCE");
-  assert.equal(event.paymentId, null);
+    assert.equal(callback.status, 200, JSON.stringify(callback.body));
+    assert.match(callback.body.ResultDesc, /reconciliation required/i);
+    const event = await prisma.paymentEvent.findUniqueOrThrow({ where: { providerEventId } });
+    assert.equal(event.provider, "MPESA_C2B");
+    assert.equal(event.eventType, "UNMATCHED_REFERENCE");
+    assert.equal(event.paymentId, null);
+    assert.equal((event.payload as Record<string, unknown>).saccoId, saccoId);
 
-  const replay = await postC2bConfirmation(c2bConfirmationPayload({
-    transactionId,
-    billReference: `ITEST-UNKNOWN-${randomUUID()}`,
-    shortCode: env.MPESA_SHORT_CODE ?? "ITEST-SHORT-CODE"
-  }));
-  assert.equal(replay.status, 200, JSON.stringify(replay.body));
-  assert.equal(await prisma.paymentEvent.count({ where: { providerEventId } }), 1);
-  assert.equal(await prisma.payment.count({ where: { providerRef: transactionId } }), 0);
+    const replay = await postC2bConfirmation(c2bConfirmationPayload({
+      transactionId,
+      billReference: `ITEST-UNKNOWN-${randomUUID()}`,
+      shortCode: scope.shortCode
+    }), scope);
+    assert.equal(replay.status, 200, JSON.stringify(replay.body));
+    assert.equal(await prisma.paymentEvent.count({ where: { providerEventId } }), 1);
+    assert.equal(await prisma.payment.count({ where: { providerRef: transactionId } }), 0);
+  });
 });
 
 test("M-Pesa C2B confirmation with an amount mismatch does not settle a booking", async () => {
   if (!dbAvailable) return;
-  await withC2bShortCode(async (shortCode) => {
+  const saccoId = world.saccoId;
+  assert.ok(saccoId);
+  await withTenantMpesa(saccoId, async (scope) => {
     const fixture = await createC2bCallbackFixture();
-    const saccoId = world.saccoId;
-    assert.ok(saccoId);
     const ledgerCountBefore = await prisma.financialLedgerEntry.count({ where: { saccoId } });
     const callback = await postC2bConfirmation(c2bConfirmationPayload({
       transactionId: fixture.transactionId,
       billReference: fixture.booking.reference,
-      shortCode,
+      shortCode: scope.shortCode,
       amountKes: 149
-    }));
+    }), scope);
 
     assert.equal(callback.status, 200, JSON.stringify(callback.body));
     assert.match(callback.body.ResultDesc, /reconciliation required/i);
@@ -587,27 +637,35 @@ test("M-Pesa C2B confirmation with an amount mismatch does not settle a booking"
 
 test("M-Pesa C2B validation accepts only an existing booking with an active hold", async () => {
   if (!dbAvailable) return;
-  const fixture = await createC2bCallbackFixture();
+  const saccoId = world.saccoId;
+  assert.ok(saccoId);
+  await withTenantMpesa(saccoId, async (scope) => {
+    const fixture = await createC2bCallbackFixture();
 
-  const accepted = await postC2bValidation({ BillRefNumber: fixture.booking.reference });
-  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
-  assert.equal(accepted.body.ResultCode, 0);
+    const accepted = await postC2bValidation({ BillRefNumber: fixture.booking.reference }, scope);
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    assert.equal(accepted.body.ResultCode, 0);
 
-  const unknown = await postC2bValidation({ BillRefNumber: `ITEST-UNKNOWN-${randomUUID()}` });
-  assert.equal(unknown.status, 200, JSON.stringify(unknown.body));
-  assert.equal(unknown.body.ResultCode, "C2B00012");
+    const unknown = await postC2bValidation({ BillRefNumber: `ITEST-UNKNOWN-${randomUUID()}` }, scope);
+    assert.equal(unknown.status, 200, JSON.stringify(unknown.body));
+    assert.equal(unknown.body.ResultCode, "C2B00012");
 
-  await prisma.booking.update({
-    where: { id: fixture.booking.id },
-    data: { holdExpiresAt: new Date(Date.now() - 1_000) }
+    const wrongShortCode = await postC2bValidation({ BillRefNumber: fixture.booking.reference, BusinessShortCode: "999999" }, scope);
+    assert.equal(wrongShortCode.status, 200, JSON.stringify(wrongShortCode.body));
+    assert.equal(wrongShortCode.body.ResultCode, "C2B00012");
+
+    await prisma.booking.update({
+      where: { id: fixture.booking.id },
+      data: { holdExpiresAt: new Date(Date.now() - 1_000) }
+    });
+    const expired = await postC2bValidation({ BillRefNumber: fixture.booking.reference }, scope);
+    assert.equal(expired.status, 200, JSON.stringify(expired.body));
+    assert.equal(expired.body.ResultCode, "C2B00013");
+    assert.equal(await prisma.payment.count({ where: { bookingId: fixture.booking.id } }), 0);
   });
-  const expired = await postC2bValidation({ BillRefNumber: fixture.booking.reference });
-  assert.equal(expired.status, 200, JSON.stringify(expired.body));
-  assert.equal(expired.body.ResultCode, "C2B00013");
-  assert.equal(await prisma.payment.count({ where: { bookingId: fixture.booking.id } }), 0);
 });
 
-test("walk-in cash booking requires an existing passenger identity and records cash", async () => {
+test("walk-in cash booking runs for unregistered walk-ups and records cash", async () => {
   if (!dbAvailable) return;
   admin.token = admin.token ?? await login(admin.phone!);
   const endpoint = `/api/v1/saccos/${world.saccoId}/trips/${world.tripId}/bookings/walk-in`;
@@ -623,16 +681,38 @@ test("walk-in cash booking requires an existing passenger identity and records c
 
   const phoneSuffix = randomUUID().replace(/\D/g, "").slice(0, 6).padEnd(6, "0");
   const unregisteredPhone = `+254700${phoneSuffix}`;
+  const walkUpKey = `unknown-${randomUUID()}`;
   const unregistered = await app.post(endpoint).set("Authorization", `Bearer ${admin.token}`).send({
     seats: 1,
-    idempotencyKey: `unknown-${randomUUID()}`,
+    idempotencyKey: walkUpKey,
+    fromStageId: world.stageAId,
+    toStageId: world.stageBId,
+    passengerPhone: unregisteredPhone,
+    passengerName: "Mama Njeri"
+  });
+  assert.equal(unregistered.status, 201, JSON.stringify(unregistered.body));
+  assert.equal(unregistered.body.data.source, "WALK_IN_CASH");
+  assert.ok(unregistered.body.boardingPass?.token, "a walk-in sale must hand back a boarding code");
+  const walkUp = await prisma.user.findFirst({ where: { phone: { equals: unregisteredPhone } } });
+  assert.ok(walkUp, "the conductor's sale must create the passenger identity");
+  integrationUserIds.push(walkUp.id);
+  assert.equal(walkUp.role, "PASSENGER");
+  assert.equal(walkUp.displayName, "Mama Njeri");
+  assert.ok(walkUp.passwordHash.length > 20, "walk-up accounts are created with an unusable password");
+  const receipt = await prisma.outboxMessage.findFirst({ where: { dedupeKey: `walkin-receipt:${unregistered.body.data.id}` } });
+  assert.ok(receipt, "the passenger should receive a receipt SMS");
+
+  const replay = await app.post(endpoint).set("Authorization", `Bearer ${admin.token}`).send({
+    seats: 1,
+    idempotencyKey: walkUpKey,
     fromStageId: world.stageAId,
     toStageId: world.stageBId,
     passengerPhone: unregisteredPhone
   });
-  assert.equal(unregistered.status, 409);
-  assert.equal(unregistered.body.error.code, "WALK_IN_PASSENGER_NOT_REGISTERED");
-  assert.equal(await prisma.user.count({ where: { phone: unregisteredPhone } }), 0);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.data.id, unregistered.body.data.id);
+  assert.equal(replay.body.idempotent, true);
+  assert.equal(await prisma.user.count({ where: { phone: { equals: unregisteredPhone } } }), 1, "replaying a sale must not create a second identity");
 
   const sale = await app.post(endpoint).set("Authorization", `Bearer ${admin.token}`).send({
     seats: 1,
@@ -647,6 +727,7 @@ test("walk-in cash booking requires an existing passenger identity and records c
   assert.notEqual(sale.body.data.passengerId, admin.id);
   assert.equal(sale.body.data.source, "WALK_IN_CASH");
   assert.equal(sale.body.data.status, "CONFIRMED");
+  assert.ok(sale.body.boardingPass?.token);
 
   const payment = await prisma.payment.findUnique({ where: { idempotencyKey: `CASH-${idempotencyKey}` } });
   assert.ok(payment);
@@ -990,8 +1071,14 @@ test("payments integration status + credential probe are CREATOR-only and fail c
     }
 
     // Fail-closed: with no complete Daraja credentials, the STK path is reported unconfigured.
-    const { isMpesaConfigured } = await import("../modules/payments/provider.js");
-    assert.equal(readiness.stk.configured, isMpesaConfigured());
+    const stkComplete = Boolean(
+      process.env.MPESA_CONSUMER_KEY
+      && process.env.MPESA_CONSUMER_SECRET
+      && process.env.MPESA_SHORT_CODE
+      && process.env.MPESA_PASSKEY
+      && process.env.MPESA_CALLBACK_URL
+    );
+    assert.equal(readiness.stk.configured, stkComplete);
 
     // Probe is a no-money OAuth check; with no consumer key/secret it reports not-configured without a call.
     const probe = await app.post("/api/v1/payments/integration/probe").set(asCreator);

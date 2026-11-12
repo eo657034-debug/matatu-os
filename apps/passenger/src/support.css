@@ -770,3 +770,282 @@
     padding: 2px 6px;
   }
 }
+
+/* Human-friendly layer: bigger targets, plain labels, icon-led headings */
+.ico {
+  display: block;
+  flex: none;
+}
+
+.auth .login .field-label,
+.passenger-shell .field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .06em;
+}
+
+.auth .login .field-label {
+  color: #5b544d;
+}
+
+.auth .login input {
+  min-height: 48px;
+  font-size: 16px;
+}
+
+.auth .login button {
+  display: inline-flex;
+  min-height: 52px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 14px;
+  letter-spacing: .08em;
+}
+
+.password-row {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid #e8ddd3;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.password-row input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.password-row .peek {
+  display: grid;
+  width: 50px;
+  place-items: center;
+  border: 0;
+  border-left: 1px solid #eee5dc;
+  border-radius: 0;
+  background: #faf7f4;
+  color: #6b6560;
+  cursor: pointer;
+}
+
+.passenger-shell .kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  letter-spacing: .1em;
+}
+
+.passenger-hero .search .field-label {
+  color: #52525b;
+  font-size: 11px;
+  letter-spacing: .08em;
+}
+
+.passenger-hero .search select {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #171717;
+  font: inherit;
+  font-size: 15px;
+}
+
+.passenger-hero .search button,
+.passenger-topbar .signout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.passenger-topbar .signout {
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.quick-action-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+
+.quick-action-card strong {
+  font-size: 14px;
+}
+
+.quick-action-card small {
+  font-size: 11px;
+}
+
+.passenger-shell .ride {
+  min-height: 68px;
+  gap: 11px;
+}
+
+.passenger-shell .ride strong {
+  font-size: 15px;
+}
+
+.passenger-shell .ride small {
+  font-size: 12px;
+}
+
+.passenger-shell .ride-time {
+  font-size: 14px;
+}
+
+.passenger-shell .ride-state {
+  font-size: 11px;
+  padding: 6px 9px;
+}
+
+.passenger-shell .booking label {
+  gap: 7px;
+  font-size: 12px;
+}
+
+.passenger-shell .booking select,
+.passenger-shell .booking input {
+  min-height: 46px;
+  font-size: 15px;
+}
+
+.passenger-shell .booking .field-label {
+  color: #6f6860;
+}
+
+.passenger-shell .near-me button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.passenger-shell .availability strong {
+  font-size: 32px;
+}
+
+.passenger-shell .seat-grid .seat {
+  min-height: 46px;
+  font-size: 15px;
+}
+
+.passenger-shell .seat-head .kicker {
+  margin: 0;
+}
+
+.passenger-shell .reserve {
+  display: flex;
+  min-height: 54px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 850;
+  letter-spacing: .06em;
+}
+
+.passenger-shell .ticket > span {
+  font-size: 11px;
+}
+
+.passenger-shell .ticket button {
+  display: flex;
+  min-height: 50px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  letter-spacing: .04em;
+}
+
+.passenger-shell .refresh-tickets {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  font-size: 13px;
+}
+
+.passenger-shell .ticket-actions button,
+.passenger-shell .my-bus button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  font-size: 13px;
+  letter-spacing: .03em;
+}
+
+.passenger-shell .boarding-code > span {
+  font-size: 10px;
+}
+
+.passenger-shell .map-focus button {
+  min-height: 34px;
+}
+
+.passenger-shell .privacy-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  font-size: 13px;
+  letter-spacing: .04em;
+}
+
+.passenger-shell .support-settings select {
+  min-height: 46px;
+  font-size: 15px;
+}
+
+.passenger-shell .empty {
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.passenger-shell button:focus-visible,
+.passenger-shell a:focus-visible,
+.auth .login button:focus-visible,
+.auth .login .peek:focus-visible {
+  outline: 3px solid #737373;
+  outline-offset: 2px;
+}
+
+@media (max-width: 570px) {
+  .passenger-shell .ticket-actions button,
+  .passenger-shell .privacy-actions button {
+    flex: 1 1 100%;
+  }
+
+  .quick-action-card {
+    min-height: 108px;
+  }
+}
+
+.auth .install-app {
+  width: min(420px, 100%);
+  margin-top: 14px;
+}
+
+.install-app {
+  --install-accent: #e96837;
+}
+
+.support-panel .support-install {
+  margin-bottom: 16px;
+}
