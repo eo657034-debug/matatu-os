@@ -5,6 +5,7 @@ import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import { env } from "./config/env.js";
+import { isPrivateNetworkOrigin } from "./config/origins.js";
 import { httpMetricsMiddleware } from "./observability/httpMetrics.js";
 import { createPrismaRateLimitStore, limiterScope } from "./security/prismaRateLimitStore.js";
 import { logRedaction, isHealthProbePath, isProviderCallbackPath, safeRequestSerializer, securityHeaders, REQUEST_ID_PATTERN } from "./config/security.js";
@@ -30,6 +31,7 @@ import { ratingsRouter } from "./modules/ratings/routes.js";
 import { metricsRouter } from "./modules/metrics/routes.js";
 import { privacyRouter } from "./modules/privacy/routes.js";
 import { subscriptionCallbackRouter, subscriptionRouter } from "./modules/billing/routes.js";
+import { assistantRouter } from "./modules/assistant/routes.js";
 
 export function createApp(): Express {
   const app = express();
@@ -40,8 +42,7 @@ export function createApp(): Express {
       : [])
   ]);
   // Development-only: allow the same apps when opened from a phone or tablet on the local network.
-  const lanOriginPattern = /^https?:\/\/(10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?::\d+)?$/;
-  const originAllowed = (origin: string) => allowedOrigins.has(origin) || (env.NODE_ENV === "development" && lanOriginPattern.test(origin));
+  const originAllowed = (origin: string) => allowedOrigins.has(origin) || (env.NODE_ENV === "development" && isPrivateNetworkOrigin(origin));
   app.disable("x-powered-by");
   app.set("trust proxy", env.TRUST_PROXY);
   app.use(helmet(securityHeaders));
@@ -93,6 +94,7 @@ export function createApp(): Express {
   app.use("/api/v1/saccos/:saccoId/incidents", incidentsRouter);
   app.use("/api/v1/saccos/:saccoId/operations", operationsRouter);
   app.use("/api/v1/saccos/:saccoId/ratings", ratingsRouter);
+  app.use("/api/v1/assistant", assistantRouter);
   app.use("/api/v1/me", privacyLimiter, privacyRouter);
 
   const roleNamespaces = ["creator", "admin", "driver", "passenger"] as const;
@@ -123,6 +125,7 @@ export function createApp(): Express {
     app.use(`/api/${namespace}/saccos/:saccoId/incidents`, incidentsRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/operations`, operationsRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/ratings`, ratingsRouter);
+    app.use(`/api/${namespace}/assistant`, assistantRouter);
     app.use(`/api/${namespace}/me`, privacyLimiter, privacyRouter);
   }
   app.use((_req, _res, next) => next(new HttpError(404, "Route not found", "NOT_FOUND")));

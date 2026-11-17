@@ -1,18 +1,29 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
+import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionRejected, sessionToken, startSession } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { CreateSaccoResult, FleetRadarItem, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, PaymentsReadiness, PlatformOverview, RatingsResponse, RouteSummary, SaccoOperationsSummary, SaccoPlan, SaccoSummary, SubscriptionSummary, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
-import { Icon, InstallApp } from "@matatu/ui";
+import { AssistantDock, Icon, InstallApp, PageFrame, Pages, usePageRoute } from "@matatu/ui";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
 const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
+const SESSION_KEY = "matatu_creator_session";
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
+const PAGES = [
+  { id: "businesses", label: "Businesses", icon: "building", title: "Businesses", hint: "Every SACCO you run on Matatu OS." },
+  { id: "overview", label: "This business", icon: "bus", title: "This business", hint: "The selected SACCO at a glance." },
+  { id: "sacco", label: "SACCO detail", icon: "map", title: "SACCO detail", hint: "Fleet, routes and live trips." },
+  { id: "integration", label: "Payments", icon: "wallet", title: "Payments", hint: "M-Pesa health and settlement readiness." },
+  { id: "support", label: "Help", icon: "help", title: "Settings & help", hint: "Security, appearance and support." }
+] as const;
+const PAGE_IDS = PAGES.map(item => item.id);
 
 function App() {
   const [depthMode, setDepthMode] = useState<DepthMode>(readDepthMode);
+  const { page, navigate } = usePageRoute(PAGE_IDS, "businesses");
+  const pageInfo = PAGES.find(item => item.id === page) ?? PAGES[0];
   const [user, setUser] = useState<UserSummary | null>(null);
   const [sacco, setSacco] = useState<SaccoSummary | null>(null);
   const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? "");
@@ -63,6 +74,7 @@ function App() {
   const [grantBusy, setGrantBusy] = useState(false);
   const [grantError, setGrantError] = useState<string | null>(null);
   const [grantResult, setGrantResult] = useState<SubscriptionSummary | null>(null);
+  const [restoreState, setRestoreState] = useState<"idle" | "retrying" | "offline">("idle");
 
   const isCreator = useMemo(() => user?.role === "CREATOR", [user]);
 
@@ -76,14 +88,24 @@ function App() {
   }, [depthMode]);
   useEffect(() => { void api.health().then(() => setApiStatus("online")).catch(() => setApiStatus("offline")); }, []);
   useEffect(() => {
-    const token = sessionStorage.getItem("matatu_access_token");
-    if (!token) return;
-    api.setToken(token);
+    if (!resumeSession(api, SESSION_KEY)) return;
     void api.me().then(profile => {
       if (profile.role !== "CREATOR") { signOut(); setError("Use a platform creator account to access this app."); return; }
       setUser(profile);
-    }).catch(() => { sessionStorage.removeItem("matatu_access_token"); api.setToken(undefined); });
+    }).catch(cause => { if (sessionRejected(cause)) signOut(); else setRestoreState("offline"); });
   }, []);
+  async function retryRestore() {
+    setRestoreState("retrying");
+    try {
+      const profile = await api.me();
+      if (profile.role !== "CREATOR") { signOut(); setError("Use a platform creator account to access this app."); return; }
+      setUser(profile);
+      setRestoreState("idle");
+    } catch (cause) {
+      if (sessionRejected(cause)) { signOut(); return; }
+      setRestoreState("offline");
+    }
+  }
   useEffect(() => { if (user && saccoId) void loadSacco(saccoId); }, [user]);
   useEffect(() => { if (user) void refreshOverview(); }, [user]);
   useEffect(() => { if (user) void refreshPaymentsIntegration(); }, [user]);
@@ -113,7 +135,7 @@ function App() {
     try {
       const result = await api.login(phone, password);
       if (result.user.role !== "CREATOR") throw new Error("Use a platform creator account to access this app.");
-      api.setToken(result.accessToken); sessionStorage.setItem("matatu_access_token", result.accessToken); setUser(result.user);
+      startSession(api, SESSION_KEY, result); setUser(result.user);
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to sign in"); }
     finally { setLoading(false); }
@@ -352,12 +374,11 @@ function App() {
   }
 
   function signOut() {
-    sessionStorage.removeItem("matatu_access_token");
-    api.setToken(undefined);
+    endSession(api, SESSION_KEY);
     setUser(null); setSacco(null); setVehicles([]); setRoutes([]); setTrips([]); setSaccoStats(null); setFleetRadar([]); setMapError(null); setRatings(null); setOverview(null); setOverviewError(null); setPaymentsReadiness(null); setPaymentsStatus("idle"); setPaymentsError(null); setMpesaProbe(null); setProbeError(null); setProbing(false); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setProvisionBusy(false); setProvisionError(null); setProvisionResult(null); setInviteCopied(false);
   }
 
-  if (!user) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">M</div><p className="eyebrow"><Icon name="shield" size={15} /> MATATU OS · CREATOR</p><h1>Run every SACCO from one place.</h1><p className="muted">Sign in to see businesses, buses, trips and payments.</p><form onSubmit={login}><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <p className="error" role="alert"><Icon name="warn" size={15} /> {error}</p>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form><small className={`status ${apiStatus}`}><Icon name={apiStatus === "online" ? "check" : "warn"} size={14} /> Server {apiStatus}</small></section><InstallApp appName="Matatu OS Creator" compact className="auth-install" /></main>;
+  if (!user) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">M</div><p className="eyebrow"><Icon name="shield" size={15} /> MATATU OS · CREATOR</p><h1>Run every SACCO from one place.</h1><p className="muted">Sign in to see businesses, buses, trips and payments.</p>{restoreState !== "idle" && <div className="restore-banner" role="alert"><Icon name="warn" size={15} /> You are still signed in on this device — Matatu OS just cannot be reached right now.<button type="button" disabled={restoreState === "retrying"} onClick={() => void retryRestore()}>{restoreState === "retrying" ? "Trying…" : "Try again"}</button></div>}<form onSubmit={login}><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <p className="error" role="alert"><Icon name="warn" size={15} /> {error}</p>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form><small className={`status ${apiStatus}`}><Icon name={apiStatus === "online" ? "check" : "warn"} size={14} /> Server {apiStatus}</small></section><InstallApp appName="Matatu OS Creator" compact className="auth-install" /></main>;
 
   const liveTrips = trips.filter(trip => ["BOARDING", "IN_TRANSIT"].includes(trip.status)).length;
   const verifiedTotal = saccoStats?.revenue.totalVerifiedMinor != null
@@ -372,15 +393,16 @@ function App() {
     isFresh: item.isFresh
   }));
   return <div className="app-shell">
+    {saccoId.trim() && <AssistantDock saccoId={saccoId.trim()} client={api} subtitle="Creator assistant" suggestions={["How is the platform doing?", "Pick a business and pay a payout", "Which trips are late?"]} />}
     <aside>
       <div className="logo"><span className="brand-mark small">M</span><span>MATATU <em>OS</em></span></div>
       <p className="side-label">COMMAND CENTRE</p>
-      <nav><a href="#businesses" className="active"><Icon name="building" size={17} /> Businesses</a><a href="#overview"><Icon name="bus" size={17} /> This business</a><a href="#sacco"><Icon name="map" size={17} /> SACCO detail</a><a href="#integration"><Icon name="wallet" size={17} /> Payments</a><a href="#support"><Icon name="help" size={17} /> Help</a></nav>
-      <div className="side-footer"><span className="pulse" /> <span className="footer-status"><Icon name="check" size={13} /> Server {apiStatus}</span><button className="ghost" onClick={() => { sessionStorage.removeItem("matatu_access_token"); api.setToken(undefined); setUser(null); }}><Icon name="exit" size={15} /> Sign out</button></div>
+      <nav aria-label="Main navigation">{PAGES.map(item => <a key={item.id} href={`#${item.id}`} className={page === item.id ? "active" : ""} aria-current={page === item.id ? "page" : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={17} /> {item.label}</a>)}</nav>
+      <div className="side-footer"><span className="pulse" /> <span className="footer-status"><Icon name="check" size={13} /> Server {apiStatus}</span><button className="ghost" onClick={signOut}><Icon name="exit" size={15} /> Sign out</button></div>
     </aside>
     <main className="content">
       <header>
-        <div><p className="eyebrow"><Icon name="calendar" size={15} /> {new Date().toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p><h1>Hello, {user.displayName}</h1><p className="muted">Today at a glance.</p></div>
+        <div><p className="eyebrow"><Icon name="calendar" size={15} /> {new Date().toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long", year: "numeric" })} · Hello, {user.displayName.split(" ")[0]}</p><h1>{pageInfo.title}</h1><p className="muted">{pageInfo.hint}</p></div>
         <div className="user-chip"><span>{user.displayName.slice(0, 1).toUpperCase()}</span><div><strong>{user.displayName}</strong><small>{isCreator ? "Platform creator" : user.role}</small></div></div>
       </header>
       {stepUp && (
@@ -396,6 +418,8 @@ function App() {
           {!stepUp.needEnrollment && <small>A recovery code is accepted once and is marked as used.</small>}
         </form>
       )}
+      <PageFrame>
+        <Pages active={page}>
       <section id="businesses" className="portfolio">
         <div className="portfolio-head">
           <div><p className="eyebrow"><Icon name="building" size={15} /> PLATFORM</p><h2>All businesses</h2></div>
@@ -426,12 +450,12 @@ function App() {
                   <td>{row.counts.totalTrips}</td>
                   <td>{row.quality.ratingCount > 0 && row.quality.averageStars != null ? <span className="quality-cell">{row.quality.averageStars.toFixed(2)}<small>★ · {row.quality.ratingCount}</small></span> : <span className="muted">No ratings</span>}</td>
                   <td>{formatKes(row.revenue.verifiedMinor, row.revenue.currency)}</td>
-                  <td><button className="primary" onClick={() => { setSaccoId(row.id); void loadSacco(row.id); }} aria-label={`Open ${row.name}`}><Icon name="arrowRight" size={15} /> Open</button></td>
+                  <td><button className="primary" onClick={() => { setSaccoId(row.id); void loadSacco(row.id); navigate("overview"); }} aria-label={`Open ${row.name}`}><Icon name="arrowRight" size={15} /> Open</button></td>
                 </tr>)}
               </tbody>
             </table>
           </div>
-          <p className="muted portfolio-foot">Aggregated {new Date(overview.generatedAt).toLocaleString("en-KE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} from live records · opening a business loads its full workspace below. Creator oversight spans every business regardless of plan.</p>
+          <p className="muted portfolio-foot">Aggregated {new Date(overview.generatedAt).toLocaleString("en-KE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} from live records · opening a business loads its workspace on the This business page. Creator oversight spans every business regardless of plan.</p>
         </>}
         {!overview && !overviewLoading && !overviewError && <div className="empty">No businesses yet. Create the first SACCO below.</div>}
         {overviewLoading && !overview && <p role="status" className="muted">Loading businesses…</p>}
@@ -466,18 +490,25 @@ function App() {
           {grantResult && <div className="issued-invite"><strong>Premium active · {grantResult.plan}</strong><p>{grantResult.activeUntil ? `Paid through ${new Date(grantResult.activeUntil).toLocaleDateString("en-KE", { dateStyle: "long" })}` : "Platform grant recorded."} · {grantResult.peakVehicles} peak vehicle{grantResult.peakVehicles === 1 ? "" : "s"} · {formatKes(grantResult.priceMinor, grantResult.currency)} per month.</p></div>}
         </div>
       </section>
-      <section id="overview" className="metric-grid">
+      <div id="overview" className="overview-page">
+      <section className="metric-grid">
         <Metric label="Active trips" value={String(liveTrips)} note={`${trips.length} trips in selected SACCO`} />
         <Metric label="Operational vehicles" value={String(vehicles.filter(vehicle => vehicle.active).length)} note={`${vehicles.length} vehicles registered`} />
         <Metric label="Active routes" value={String(routes.filter(route => route.active).length)} note={`${routes.length} routes registered`} />
         <Metric label="Verified collections" value={verifiedTotal} note={`${saccoStats?.counts.verifiedTransactions ?? 0} verified payments`} />
       </section>
+      <section className="next-steps" aria-label="Continue">
+        <a href="#sacco" onClick={() => navigate("sacco")}><span className="next-icon"><Icon name="map" size={18} /></span><div><strong>{sacco ? sacco.name : "SACCO detail"}</strong><small>Fleet, routes and the live map</small></div><Icon name="arrowRight" size={16} /></a>
+        <a href="#integration" onClick={() => navigate("integration")}><span className="next-icon"><Icon name="wallet" size={18} /></span><div><strong>Payments</strong><small>M-Pesa health and settlement readiness</small></div><Icon name="arrowRight" size={16} /></a>
+        <a href="#businesses" onClick={() => navigate("businesses")}><span className="next-icon"><Icon name="building" size={18} /></span><div><strong>All businesses</strong><small>Compare every SACCO you run</small></div><Icon name="arrowRight" size={16} /></a>
+      </section>
+      </div>
       <section id="sacco" className="workspace">
         <div className="panel">
           <div className="panel-head"><div><p className="eyebrow"><Icon name="bus" size={15} /> WORKSPACE</p><h2>SACCO workspace</h2></div><span className="tag">Live records</span></div>
-          <p className="muted">Pick a business from the table above, or paste its SACCO ID.</p>
+          <p className="muted">Paste a SACCO ID, or open a business from the <a href="#businesses" onClick={() => navigate("businesses")}>Businesses page</a>.</p>
           <div className="sacco-actions"><input value={saccoId} onChange={event => setSaccoId(event.target.value)} placeholder="SACCO ID" aria-label="SACCO ID" /><button onClick={() => { if (saccoId.trim()) void loadSacco(saccoId.trim()); }} disabled={!saccoId.trim()}><Icon name="search" size={15} /> Load</button></div>
-          {sacco ? <div className="sacco-card"><strong>{sacco.name}</strong><span>{sacco.registration}</span><small>{sacco.active ? "Active" : "Inactive"}</small></div> : <div className="empty">No business loaded yet. Pick one above.</div>}
+          {sacco ? <div className="sacco-card"><strong>{sacco.name}</strong><span>{sacco.registration}</span><small>{sacco.active ? "Active" : "Inactive"}</small></div> : <div className="empty">No business loaded yet. Open one from the Businesses page.</div>}
           {sacco && <dl className="workspace-facts"><div><dt>Fleet</dt><dd>{vehicles.length}</dd></div><div><dt>Routes</dt><dd>{routes.length}</dd></div><div><dt>Trips</dt><dd>{trips.length}</dd></div></dl>}
           {sacco && ratings && ratings.overall.count > 0 && (() => { const max = Math.max(...ratings.overall.distribution.map(d => d.count), 1); return (
             <div className="quality-card">
@@ -496,7 +527,7 @@ function App() {
               items={mapItems}
               saccoId={sacco?.id ?? ""}
               apiBaseUrl={apiBaseUrl}
-              token={sessionStorage.getItem("matatu_access_token") ?? ""}
+              token={sessionToken(SESSION_KEY) ?? ""}
               emptyMessage="Buses show here only while a trip is boarding or on the road with the driver's GPS on."
               tileUrl={import.meta.env.VITE_MAP_TILE_URL}
               tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
@@ -630,6 +661,8 @@ function App() {
           <details><summary>Need access to a SACCO?</summary><p>Enter its SACCO ID in the workspace field. If access is denied, ask a platform administrator to verify your role and membership.</p></details>
         </div>
       </section>
+        </Pages>
+      </PageFrame>
     </main>
   </div>;
 }

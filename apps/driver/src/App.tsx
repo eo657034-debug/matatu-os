@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
-import { Icon, InstallApp } from "@matatu/ui";
+import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionRejected, sessionToken, startSession } from "@matatu/api-client";
+import { AssistantDock, Icon, InstallApp, Pages, usePageRoute } from "@matatu/ui";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { BoardingVerification, PassengerManifestItem, RatingsResponse, StaffInvitePreview, TripManifest, TripStatus, TripSummary, UserSummary, VehicleMaintenanceResponse } from "@matatu/shared-types";
 import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type QueuedBreadcrumb } from "./offlineQueue.js";
@@ -8,6 +8,8 @@ import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type Queued
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
 const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
+const SESSION_KEY = "matatu_driver_session";
+const DRIVER_PAGES = ["duty", "sell", "care", "manifest", "map", "help"] as const;
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const CREW_ROLES = ["DRIVER", "RELIEF_DRIVER", "CONDUCTOR", "TURNBOY", "INSPECTOR"];
@@ -46,6 +48,7 @@ function App() {
   const [queuedCount, setQueuedCount] = useState(0);
   const [queueBusy, setQueueBusy] = useState(false);
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const [restoreState, setRestoreState] = useState<"idle" | "retrying" | "offline">("idle");
   const [manifest, setManifest] = useState<TripManifest | null>(null);
   const [manifestVersion, setManifestVersion] = useState(0);
   const [manifestLoading, setManifestLoading] = useState(false);
@@ -166,9 +169,22 @@ function App() {
     const interval = window.setInterval(flushCurrent, 30_000);
     return () => { window.removeEventListener("online", flushCurrent); window.clearInterval(interval); };
   }, []);
-  useEffect(() => { const token = sessionStorage.getItem("matatu_driver_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (!canBeCrew(profile.role)) { signOut(); setError("Use a crew account issued by your SACCO to access this app."); return; } setUser(profile); const id = resolveSacco(profile); if (id) { setSaccoId(id); void loadTrips(id, profile.role); } }).catch(signOut); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
+  async function restoreProfile() {
+    try {
+      const profile = await api.me();
+      if (!canBeCrew(profile.role)) { signOut(); setError("Use a crew account issued by your SACCO to access this app."); return; }
+      setUser(profile);
+      setRestoreState("idle");
+      const id = resolveSacco(profile);
+      if (id) { setSaccoId(id); void loadTrips(id, profile.role); }
+    } catch (cause) {
+      if (sessionRejected(cause)) { signOut(); return; }
+      setRestoreState("offline");
+    }
+  }
+  useEffect(() => { if (resumeSession(api, SESSION_KEY)) void restoreProfile(); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
   async function loadTrips(id: string, role: UserSummary["role"]) { setLoading(true); setError(null); try { const result = await api.trips(id); setTrips(result); const selected = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.id === active?.id) ?? result[0] ?? null; setActive(selected); for (const trip of result) { if (trip.status === "IN_TRANSIT") void flushTripQueue(trip.id, id); else void purgeTripQueue(trip.id); } if (selected?.status === "IN_TRANSIT" && (role === "DRIVER" || role === "RELIEF_DRIVER")) { startGps(selected, id); setQueuedCount(await countQueued(selected.id)); } else if (watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setQueuedCount(0); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to load assigned trips"); } finally { setLoading(false); } }
-  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!canBeCrew(result.user.role)) throw new Error("Use a crew account issued by your SACCO to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_driver_token", result.accessToken); const profile = await api.me(); setUser(profile); const id = resolveSacco(profile); if (!id) throw new Error("No active SACCO membership is assigned to this account"); setSaccoId(id); await loadTrips(id, profile.role); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
+  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!canBeCrew(result.user.role)) throw new Error("Use a crew account issued by your SACCO to access this app."); startSession(api, SESSION_KEY, result); const profile = await api.me(); setUser(profile); const id = resolveSacco(profile); if (!id) throw new Error("No active SACCO membership is assigned to this account"); setSaccoId(id); await loadTrips(id, profile.role); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
   async function checkInvite(event: React.FormEvent) {
     event.preventDefault();
     setInviteBusy(true); setInviteError(null);
@@ -188,8 +204,7 @@ function App() {
     try {
       const result = await api.acceptStaffInvite({ token: inviteToken.trim(), password: invitePassword });
       if (!canBeCrew(result.user.role)) throw new Error(`This invite is for a ${result.user.role.replace("_", " ").toLowerCase()}. Activate it from the SACCO Admin app instead.`);
-      api.setToken(result.accessToken);
-      sessionStorage.setItem("matatu_driver_token", result.accessToken);
+      startSession(api, SESSION_KEY, result);
       setUser(result.user); setSaccoId(result.saccoId);
       setInviteToken(""); setInvitePassword(""); setInvitePreview(null);
       await loadTrips(result.saccoId, result.user.role);
@@ -199,7 +214,7 @@ function App() {
       setInviteBusy(false);
     }
   }
-  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); setRatings(null); setRatingsLoading(false); setMaintenance(null); setCheckNotice(null); setCheckError(null); setError(null); setSaccoId(""); setGps("off"); }
+  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); endSession(api, SESSION_KEY); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); setRatings(null); setRatingsLoading(false); setMaintenance(null); setCheckNotice(null); setCheckError(null); setError(null); setSaccoId(""); setGps("off"); }
   async function changeStatus(next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") {
     if (!active) return;
     setLoading(true); setError(null);
@@ -400,7 +415,9 @@ function App() {
         });
     }, () => { setGps("error"); }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
   }
+  const { page, navigate } = usePageRoute(DRIVER_PAGES, "duty");
   if (!user) return <main className="auth"><div className="auth-stack">
+    {restoreState !== "idle" && <div className="restore-banner" role="alert"><Icon name="warn" size={15} /> You are still signed in on this device — the crew app just cannot be reached right now.<button type="button" disabled={restoreState === "retrying"} onClick={() => { setRestoreState("retrying"); void restoreProfile(); }}>{restoreState === "retrying" ? "Trying…" : "Try again"}</button></div>}
     <form onSubmit={login} className="login"><span className="mark">M</span><span className="kicker">CREW APP</span><h1>Sign in</h1><p>Use your SACCO account.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "WAIT…" : "SIGN IN"}</button></form>
     <form onSubmit={invitePreview ? activateInvite : checkInvite} className="login invite-activation">
       <span className="kicker">NEW CREW</span>
@@ -424,11 +441,14 @@ function App() {
   const canSell = isConductor || canDrive;
   const roleTitle = isDriver ? "DRIVER" : isRelief ? "RELIEF DRIVER" : isConductor ? "CONDUCTOR" : isTurnboy ? "TURNBOY" : "INSPECTOR";
   const action = active && canDrive ? transitions[active.status] : undefined;
-  const actionTiles = canDrive
-    ? [{ href: "#sell", icon: "ticket", label: "SELL" }, { href: "#care", icon: "shield", label: "CHECK" }, { href: "#manifest", icon: "door", label: "BOARD" }, { href: "#duty", icon: "flag", label: "TRIP" }, { href: "#map", icon: "pin", label: "GPS" }]
-    : isConductor
-      ? [{ href: "#sell", icon: "ticket", label: "SELL" }, { href: "#manifest", icon: "door", label: "BOARD" }, { href: "#care", icon: "shield", label: "CHECK" }]
-      : [{ href: "#manifest", icon: "person", label: "PICK UP" }, { href: "#board", icon: "door", label: "BOARD" }, { href: "#care", icon: "shield", label: "CHECK" }, { href: "#care", icon: "warn", label: "REPORT" }];
+  const actionTiles = [
+    { href: "#duty", icon: "flag", label: "TRIP" },
+    ...(canSell ? [{ href: "#sell", icon: "ticket", label: "SELL" }] : []),
+    { href: "#manifest", icon: "door", label: isTurnboy || isInspector ? "PICK UP" : "BOARD" },
+    { href: "#care", icon: "shield", label: "CHECK" },
+    ...(canDrive ? [{ href: "#map", icon: "pin", label: "GPS" }] : []),
+    { href: "#help", icon: "help", label: "HELP" }
+  ];
   const activeTripCount = trips.filter(trip => trip.status === "BOARDING" || trip.status === "IN_TRANSIT").length;
   const nextTrip = trips.filter(trip => trip.status === "SCHEDULED").sort((first, second) => Date.parse(first.scheduledAt) - Date.parse(second.scheduledAt))[0];
   const pickupBoard = (() => {
@@ -536,8 +556,9 @@ function App() {
     isFresh: gps === "fresh" && position?.tripId === active.id
   }] : [];
   return <div className="driver-shell">
+    {saccoId.trim() && <AssistantDock saccoId={saccoId.trim()} client={api} subtitle="Crew assistant" suggestions={["What is my next trip?", "Show the manifest", "Report a breakdown"]} />}
     <div className="driver-topbar">
-      <a className="driver-brand" href="#driver-dashboard"><span>M</span> MATATU <strong>{roleTitle}</strong></a>
+      <a className="driver-brand" href="#duty" onClick={() => navigate("duty")}><span>M</span> MATATU <strong>{roleTitle}</strong></a>
       <div className="driver-topbar-actions">
         <div className="connection"><span className="dot" /> {canDrive ? <span className={`gps ${gps}`}>GPS {gps === "fresh" ? "LIVE" : gps === "error" ? "OFF" : "WAIT"}</span> : <span className="gps">ONLINE</span>}</div>
         <span className="driver-avatar" aria-label={`Signed in as ${user.displayName}`}>{user.displayName.slice(0, 1).toUpperCase()}</span>
@@ -550,9 +571,9 @@ function App() {
       </header>
       {error && <div className="error-box" role="alert">{error}</div>}
       <nav className="action-nav" aria-label="Quick actions">
-        {actionTiles.map(tile => <a className="action-tile" href={tile.href} key={`${tile.href}-${tile.label}`}><Icon name={tile.icon} size={26} /><span>{tile.label}</span></a>)}
+        {actionTiles.map(tile => <a className={`action-tile ${page === tile.href.slice(1) ? "active" : ""}`} aria-current={page === tile.href.slice(1) ? "page" : undefined} href={tile.href} key={`${tile.href}-${tile.label}`} onClick={() => navigate(tile.href.slice(1))}><Icon name={tile.icon} size={26} /><span>{tile.label}</span></a>)}
       </nav>
-      <section className="driver-stats" aria-label="Trip summary">
+      <section className={page === "duty" ? "driver-stats" : "driver-stats page-hidden"} aria-label="Trip summary">
         <article className="driver-stat"><span><Icon name="bus" size={14} /> TRIPS</span><strong>{trips.length}</strong><small>Assigned</small></article>
         <article className="driver-stat"><span><Icon name="flag" size={14} /> ON ROAD</span><strong>{activeTripCount}</strong><small>Moving now</small></article>
         {canDrive
@@ -564,11 +585,15 @@ function App() {
       </section>
       <section className="driver-layout">
         <div className="driver-primary">
-          <section className="driver-panel assigned-panel" id="duty">
+          <Pages active={page}>
+          <div id="duty">
+          <section className="driver-panel assigned-panel">
             <div className="section-head"><div><span className="kicker">TRIP</span><h2>Your bus</h2></div><button className="icon-button" aria-label="Refresh trips" onClick={() => void loadTrips(saccoId, user.role)} disabled={loading}><Icon name="refresh" size={18} /></button></div>
             {active ? <article className="trip-card"><div className="trip-top"><span className={`state ${active.status.toLowerCase()}`}>{active.status.replace("_", " ")}</span></div><h2>{manifest?.vehicle.plateNumber ?? activeMaintenance?.plateNumber ?? active.vehicleId.slice(0, 8)}</h2><p className="muted">{new Date(active.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}{isRelief ? " · COVERING" : ""}</p>{action && <button className="primary big-action" onClick={() => void changeStatus(action.next)} disabled={loading}><Icon name={action.next === "COMPLETED" ? "flag" : "play"} size={20} /><span>{loading ? "WAIT…" : action.label}</span></button>}{!canDrive && active.status !== "COMPLETED" && <p className="muted">Driver changes trip status.</p>}{isRelief && <p className="muted">Takeover is recorded.</p>}{active.status === "COMPLETED" && <div className="completed">✓ DONE · Drive safely</div>}</article> : <div className="empty">{loading ? "Loading…" : isRelief ? "No open trip on your bus." : canDrive ? "No trip for you yet." : "No open trip now."}</div>}
           </section>
-          {canSell && <section className="driver-panel conductor-panel" id="sell">
+          </div>
+          <div id="sell">
+          {canSell ? <section className="driver-panel conductor-panel">
             <div className="section-head"><div><span className="kicker">SELL</span><h2>Ticket</h2></div>{takings && <span className="badge"><Icon name="cash" size={14} /> {money(takings.cashMinor, takings.currency)}</span>}</div>
             {active ? <>
               <form className="sell-form" onSubmit={event => void sellTicket(event)}>
@@ -622,8 +647,10 @@ function App() {
                 <div><span><Icon name="phone" size={14} /> APP</span><strong>{takings ? money(takings.appMinor, takings.currency) : "—"}</strong><small>{takings ? `${takings.appSeats} seats` : "—"}</small></div>
               </div>
             </> : <div className="empty">Pick a trip first.</div>}
-          </section>}
-          <section className="driver-panel vehicle-care-panel" id="care">
+          </section> : <div className="empty">Selling walk-in tickets is not part of your role.</div>}
+          </div>
+          <div id="care">
+          <section className="driver-panel vehicle-care-panel">
             <div className="section-head"><div><span className="kicker">CHECK</span><h2>Bus check</h2></div><button className="icon-button" aria-label="Refresh bus check" onClick={() => setMaintenanceVersion(value => value + 1)} disabled={maintenanceLoading}><Icon name="refresh" size={18} /></button></div>
             {active ? <>
               <div className="care-status">
@@ -661,7 +688,9 @@ function App() {
               </div>}
             </> : <div className="empty">Pick a trip first.</div>}
           </section>
-          <section className="driver-panel manifest-panel" id="manifest">
+          </div>
+          <div id="manifest">
+          <section className="driver-panel manifest-panel">
             <div className="section-head"><div><span className="kicker">BOARD</span><h2>Passengers</h2></div><button className="icon-button" aria-label="Refresh passengers" onClick={() => setManifestVersion(value => value + 1)} disabled={manifestLoading || !active}><Icon name="refresh" size={18} /></button></div>
             {manifestError && <div className="error-box" role="alert">{manifestError}</div>}
             {manifest ? <>
@@ -685,30 +714,38 @@ function App() {
               </form>
             </> : !manifestError && <div className="empty">{manifestLoading ? "Loading passenger manifest…" : "Select an assigned trip to see its passenger manifest."}</div>}
           </section>
-          {canDrive && <section className="driver-panel driver-map-panel" id="map">
+          </div>
+          <div id="map">
+          {canDrive && <section className="driver-panel driver-map-panel">
             <Suspense fallback={<p role="status">Loading map…</p>}>
               <LiveLeafletMap
                 title="Your bus"
                 items={mapItems}
                 saccoId={saccoId}
                 apiBaseUrl={apiBaseUrl}
-                token={sessionStorage.getItem("matatu_driver_token") ?? ""}
+                token={sessionToken(SESSION_KEY) ?? ""}
                 emptyMessage="Map starts when the trip starts."
                 tileUrl={import.meta.env.VITE_MAP_TILE_URL}
                 tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
               />
             </Suspense>
           </section>}
-          {canDrive && <section className="driver-location-panel" aria-label="GPS status">
+          </div>
+          </Pages>
+          {canDrive && <section className={page === "duty" || page === "map" ? "driver-location-panel" : "driver-location-panel page-hidden"} aria-label="GPS status">
             <span className="location-symbol" aria-hidden="true"><Icon name="pin" size={30} /></span>
             <div><span className="kicker">GPS</span><h2>{gps === "fresh" ? "LIVE" : gps === "error" ? "OFF" : "WAIT"}</h2><p>{gps === "fresh" ? "Passengers see this bus." : gps === "error" ? "Allow location. Keep app open." : "Starts when trip starts."}</p>{(queueBusy || queuedCount > 0 || queueNotice) && <p className="queue-status" role="status">{queueBusy ? "SENDING…" : queuedCount > 0 ? `${queuedCount} WAITING` : queueNotice}</p>}</div>
           </section>}
         </div>
         <aside className="driver-sidebar">
+          <Pages active={page === "duty" ? "side-duty" : page}>
+          <div id="side-duty">
           <section className="driver-panel roster-panel">
             <div className="section-head list-head"><div><span className="kicker">TRIPS</span><h2>{canDrive ? "My trips" : "Open trips"}</h2></div><span className="badge">{trips.length}</span></div>
             {trips.length ? <div className="trip-list">{trips.map(trip => <button className={`trip-row ${active?.id === trip.id ? "chosen" : ""}`} key={trip.id} onClick={() => setActive(trip)}><span className="time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.status.replace("_", " ")}</strong><small>{new Date(trip.scheduledAt).toLocaleDateString("en-KE", { day: "2-digit", month: "short" })}</small></span><span>›</span></button>)}</div> : <div className="empty">{loading ? "Loading…" : "No trips."}</div>}
           </section>
+          </div>
+          <div id="help">
           {canDrive && <section className="driver-panel ratings-panel">
             <div className="section-head list-head"><div><span className="kicker">RATINGS</span><h2>Stars</h2></div><button className="icon-button" aria-label="Refresh ratings" onClick={() => setRatingsVersion(value => value + 1)} disabled={ratingsLoading}><Icon name="refresh" size={18} /></button></div>
             {ratings ? ratings.overall.count ? <>
@@ -726,6 +763,8 @@ function App() {
               {helpEntries.map(entry => <details key={entry.question}><summary>{entry.question}</summary><p>{entry.answer}</p></details>)}
             </div>
           </section>
+          </div>
+          </Pages>
         </aside>
       </section>
     </main>

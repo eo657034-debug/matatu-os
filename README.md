@@ -56,7 +56,15 @@ To open all four dashboards in Edge app windows, run:
 corepack pnpm apps:desktop
 ```
 
-This command starts the local services if they are not already responding, then opens the four dashboard windows. It requires Microsoft Edge and the local PostgreSQL database/configuration.
+This command starts the local services if they are not already responding, then opens the four dashboard windows. It requires Microsoft Edge and the local PostgreSQL database/configuration. Pass `-App creator|admin|crew|passenger` to open a single app.
+
+To add Start-menu entries for Windows, run:
+
+```powershell
+corepack pnpm apps:install
+```
+
+This writes a **Matatu OS** folder to the Start menu with one shortcut per app (plus *Matatu OS (all apps)*). Each shortcut starts the stack if needed and opens the dashboard in its own window using the `MatatuOS-Edge` browser profile, so sign-ins persist between launches. Add `-Desktop` to the script to place the same shortcuts on the desktop. The app windows run on `localhost`; if you also browse a dashboard as `127.0.0.1`, sign in again there, because browser sign-ins are stored per origin.
 
 The service worker caches only the app shell (the start page, the manifest, and the hashed build assets) so a previously opened app can still launch when the network drops. API responses, tickets, manifests, and any signed-in data are never cached or served offline. Installation and offline launch require a secure context: `localhost` in local development or HTTPS in production.
 
@@ -153,6 +161,10 @@ Creator and SACCO admin consoles can enroll a TOTP authenticator app under **Set
 `MFA_REQUIRED_ROLES` controls enforcement. It is empty by default, so existing flows stay unchanged while organizations enroll users. Set it to a comma-separated list such as `CREATOR,SACCO_ADMIN` to require, for those roles, a fresh 6-digit code immediately before M-Pesa disbursements (`finance.disburse`), the M-Pesa credential probe (`payments.integration.probe`), changes to a SACCO's Daraja credentials (`payments.credentials.manage`), staff access changes (`staff.manage`) and platform provisioning (`platform.provision`). Each confirmation mints a single-use grant that expires after five minutes and is consumed by the protected request, so every payout re-challenges; a stolen password or session alone cannot release funds. Five bad authenticator codes lock the factor for 15 minutes, and failures feed the `MFA_FAILURE_SPIKE` anomaly rule.
 
 Confirming an enrollment also issues ten single-use recovery codes in `XXXX-XXXX` format. They are shown once, stored only as SHA-256 hashes, and never written to logs or audit metadata. A recovery code can confirm a step-up action or switch MFA off when the authenticator is lost; each is claimed atomically, so replay fails, and they bypass the per-factor TOTP lockout. Settings & help shows how many remain and offers **Replace recovery codes**, which requires a current authenticator code and invalidates the previous set immediately. Removing MFA deletes every remaining code. `POST /api/v1/auth/mfa/recovery-codes/regenerate` exposes regeneration; `GET /api/v1/auth/mfa/status` reports `recoveryCodes.remaining` and `total`.
+
+### In-app assistant
+
+All four apps carry a floating **Assistant** that answers from live data and performs the actions the signed-in person is allowed to take. It is off by default (`AI_PROVIDER=none`): the panel does not render and the endpoints answer `503`. Set `AI_PROVIDER` (`openai` or `anthropic`), `AI_API_KEY` and `AI_MODEL` to switch it on; `AI_DAILY_MESSAGES` and `AI_ACTION_TTL_MINUTES` bound usage. The model speaks to the API only through a tool layer that calls the real routes as the signed-in user over loopback, so role checks, SACCO membership, entitlement, payout limits, idempotency and audit apply exactly as they do by hand. Every tool result is redacted before it reaches the provider: phone numbers, emails and long secrets are masked and coordinates rounded to ~100 m. Money movements (disbursement, approval) and destructive actions (trip cancellation, refunds) never run from the model: they produce a single-use confirmation card, and the payout routes still demand a step-up authenticator code, so neither a prompt nor a stolen session can move money. Proposals, executions, failures and cancellations are audited. Full operating notes are in [`docs/assistant.md`](docs/assistant.md).
 
 ### Real-money controls
 

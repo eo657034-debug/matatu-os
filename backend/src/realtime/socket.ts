@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { Server } from "socket.io";
 import { env } from "../config/env.js";
+import { isPrivateNetworkOrigin } from "../config/origins.js";
 import { prisma } from "../db/prisma.js";
 import { verifyAccessToken } from "../modules/auth/tokens.js";
 
@@ -14,7 +15,15 @@ export function createRealtimeServer(httpServer: HttpServer) {
     ? [3000, 3001, 3002, 3003, 5173, 5174, 5175, 5176].flatMap((port) => [`http://localhost:${port}`, `http://127.0.0.1:${port}`])
       : [])
   ];
-  const io = new Server(httpServer, { cors: { origin: allowedOrigins, credentials: true } });
+  const io = new Server(httpServer, {
+    cors: {
+      origin: (origin, callback) => {
+        const allowed = !origin || allowedOrigins.includes(origin) || (env.NODE_ENV === "development" && isPrivateNetworkOrigin(origin));
+        callback(null, allowed);
+      },
+      credentials: true
+    }
+  });
   realtimeServer = io;
 
   io.use(async (socket, next) => {

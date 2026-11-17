@@ -1,6 +1,8 @@
-import type { AccountErasureResult, ApiEnvelope, BoardingPassSummary, BoardingVerification, BookingDetail, BookingRefundSummary, BookingSummary, CapacitySummary, CreateSaccoResult, DriverListResponse, DriverRatingItem, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, MfaChallengeResult, MfaEnrollment, MfaEnrollmentResult, MfaRecoveryCodesResult, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationsResponse, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PassengerDataExport, PassengerListResponse, PassengerTripSummary, PaymentSummary, PaymentsReadiness, PaymentTransactionsResponse, PayoutRequestResponse, PayoutSummary, PlatformOverview, PublicNetwork, PublicTripTrackingItem, RatingsResponse, RefundQueueItem, RefundRequestResult, RouteSummary, SaccoMpesaRotateResult, SaccoMpesaSaveResult, SaccoMpesaSummary, SaccoOperationsSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteAcceptResult, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffListResponse, StaffRole, SubscriptionCheckoutResult, SubscriptionOrder, SubscriptionSummary, TripCancellationResult, TripLocation, TripManifest, TripProgress, TripSeatMap, TripSummary, UserSummary, VehicleCheckInput, VehicleCheckSummary, VehicleClass, VehicleMaintenanceResponse, VehicleServiceRecordSummary, VehicleSummary, WalkInSaleResult } from "@matatu/shared-types";
+import type { AccountErasureResult, ApiEnvelope, AssistantActionOutcome, AssistantHistory, AssistantReply, AssistantStatus, BoardingPassSummary, BoardingVerification, BookingDetail, BookingRefundSummary, BookingSummary, CapacitySummary, CreateSaccoResult, DriverListResponse, DriverRatingItem, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, MfaChallengeResult, MfaEnrollment, MfaEnrollmentResult, MfaRecoveryCodesResult, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationsResponse, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PassengerDataExport, PassengerListResponse, PassengerTripSummary, PaymentSummary, PaymentsReadiness, PaymentTransactionsResponse, PayoutRequestResponse, PayoutSummary, PlatformOverview, PublicNetwork, PublicTripTrackingItem, RatingsResponse, RefundQueueItem, RefundRequestResult, RouteSummary, SaccoMpesaRotateResult, SaccoMpesaSaveResult, SaccoMpesaSummary, SaccoOperationsSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteAcceptResult, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffListResponse, StaffRole, SubscriptionCheckoutResult, SubscriptionOrder, SubscriptionSummary, TripCancellationResult, TripLocation, TripManifest, TripProgress, TripSeatMap, TripSummary, UserSummary, VehicleCheckInput, VehicleCheckSummary, VehicleClass, VehicleMaintenanceResponse, VehicleServiceRecordSummary, VehicleSummary, WalkInSaleResult } from "@matatu/shared-types";
 
 export { explainError } from "./friendly.js";
+export { startSession, resumeSession, endSession, sessionToken, sessionRejected } from "./session.js";
+export type { StoredSession, SessionResult } from "./session.js";
 
 export class ApiClientError extends Error {
   constructor(
@@ -38,6 +40,7 @@ export class MatatuApiClient {
   private readonly retries: number;
   private readonly retryDelayMs: number;
   private token: string | undefined;
+  private refresher: (() => Promise<boolean>) | undefined;
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
@@ -50,10 +53,13 @@ export class MatatuApiClient {
 
   setToken(token: string | undefined) { this.token = token; }
 
+  /** Renews the access token once when a request is rejected with 401. */
+  setRefresher(refresher: (() => Promise<boolean>) | undefined) { this.refresher = refresher; }
+
   health() { return this.request<{ status: string; service: string; timestamp: string }>("/api/v1/health/live"); }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const response = await this.execute(path, init, "application/json");
+  private async request<T>(path: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
+    const response = await this.execute(path, init, "application/json", timeoutMs);
     const body = await response.json().catch(() => ({})) as ApiEnvelope<T> & { error?: string | { code?: string; message?: string } };
     if (!response.ok) throw this.errorFor(response, body.error);
     return body.data;
@@ -75,21 +81,39 @@ export class MatatuApiClient {
     return response.text();
   }
 
-  private async execute(path: string, init: RequestInit, accept: string): Promise<Response> {
+  private async execute(path: string, init: RequestInit, accept: string, timeoutMs?: number): Promise<Response> {
     const method = (init.method ?? "GET").toUpperCase();
     const safeToRetry = method === "GET" || method === "HEAD";
     const maxAttempts = safeToRetry ? this.retries + 1 : 1;
+    // Sign-in endpoints carry their own credential; retrying them after a
+    // refresh would either loop or mask a bad password.
+    const renewsItself = path === "/api/v1/auth/login" || path === "/api/v1/auth/refresh" || path === "/api/v1/auth/invites/accept";
     let lastNetworkError: unknown;
+    let refreshed = false;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       let response: Response;
       try {
-        response = await this.send(path, init, accept);
+        response = await this.send(path, init, accept, timeoutMs);
       } catch (cause) {
         lastNetworkError = cause;
         if (attempt + 1 >= maxAttempts) break;
         await this.waitBeforeRetry(attempt);
         continue;
+      }
+      if (response.status === 401 && this.refresher && !refreshed && !renewsItself) {
+        refreshed = true;
+        let renewed = false;
+        try {
+          renewed = await this.refresher();
+        } catch {
+          renewed = false;
+        }
+        if (renewed) {
+          await response.body?.cancel().catch(() => undefined);
+          attempt -= 1;
+          continue;
+        }
       }
       if (safeToRetry && attempt + 1 < maxAttempts && this.isRetryableStatus(response.status)) {
         await response.body?.cancel().catch(() => undefined);
@@ -109,7 +133,7 @@ export class MatatuApiClient {
     );
   }
 
-  private async send(path: string, init: RequestInit, accept: string): Promise<Response> {
+  private async send(path: string, init: RequestInit, accept: string, timeoutMs?: number): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set("Accept", accept);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -117,7 +141,7 @@ export class MatatuApiClient {
 
     const controller = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, this.timeoutMs);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? this.timeoutMs);
 
     try {
       return await this.fetcher(`${this.baseUrl}${path}`, { ...init, headers, signal: controller.signal });
@@ -145,7 +169,8 @@ export class MatatuApiClient {
     await new Promise((resolve) => setTimeout(resolve, hintedDelay || this.retryDelayMs * 2 ** attempt));
   }
 
-  login(phone: string, password: string) { return this.request<{ accessToken: string; expiresAt: string; user: UserSummary }>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ phone, password }) }); }
+  login(phone: string, password: string) { return this.request<{ accessToken: string; refreshToken: string; expiresAt: string; user: UserSummary }>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ phone, password }) }); }
+  refresh(refreshToken: string) { return this.request<{ accessToken: string; refreshToken: string; expiresAt: string }>("/api/v1/auth/refresh", { method: "POST", body: JSON.stringify({ refreshToken }) }); }
   me() { return this.request<UserSummary & { memberships: Array<{ saccoId: string; status: string }> }>("/api/v1/auth/me"); }
   sacco(saccoId: string) { return this.request<SaccoSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}`); }
   saccoSummary(saccoId: string) { return this.request<SaccoOperationsSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/summary`); }
@@ -285,4 +310,10 @@ export class MatatuApiClient {
   initiateMpesa(saccoId: string, tripId: string, bookingId: string, phone: string, idempotencyKey: string) { return this.request<PaymentSummary>(`/api/v1/saccos/${encodeURIComponent(saccoId)}/trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/payments/stk`, { method: "POST", body: JSON.stringify({ phone, idempotencyKey }) }); }
   exportMyData() { return this.request<PassengerDataExport>("/api/v1/me/data-export"); }
   eraseMyAccount(input: { password: string; confirmation: "DELETE" }) { return this.request<AccountErasureResult>("/api/v1/me/erasure", { method: "POST", body: JSON.stringify(input) }); }
+  assistantStatus() { return this.request<AssistantStatus>("/api/v1/assistant/status"); }
+  assistantHistory(saccoId: string) { return this.request<AssistantHistory>(`/api/v1/assistant/history?saccoId=${encodeURIComponent(saccoId)}`); }
+  /** The model can take several round-trips, so this one waits longer than the default. */
+  assistantChat(saccoId: string, message: string) { return this.request<AssistantReply>("/api/v1/assistant/chat", { method: "POST", body: JSON.stringify({ saccoId, message }) }, 90_000); }
+  assistantConfirmAction(saccoId: string, actionId: string) { return this.request<AssistantActionOutcome>(`/api/v1/assistant/actions/${encodeURIComponent(actionId)}/submit`, { method: "POST", body: JSON.stringify({ saccoId }) }); }
+  assistantCancelAction(saccoId: string, actionId: string) { return this.request<AssistantActionOutcome>(`/api/v1/assistant/actions/${encodeURIComponent(actionId)}/cancel`, { method: "POST", body: JSON.stringify({ saccoId }) }); }
 }

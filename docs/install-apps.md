@@ -84,6 +84,10 @@ app itself guides the install.
 - **Windows (Edge or Chrome):** open the URL and choose
   **Apps → Install this site as an app** (Chrome: **Cast, save and share →
   Install page as app**). This creates a Start-menu app with its own window.
+  For the local checkouts, `corepack pnpm apps:install` creates the same
+  Start-menu entries in a **Matatu OS** folder; each shortcut starts the local
+  stack when needed and opens the dashboard in an app window using the
+  `MatatuOS-Edge` profile, so the sign-in survives restarts.
 - **In-app card:** the sign-in screen and the settings/help section of each app
   show **Get the app** with the correct instructions for the device in use.
 

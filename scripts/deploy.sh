@@ -3,24 +3,28 @@
 #
 # Usage, on the server, from the repository checkout:
 #   sudo bash scripts/deploy.sh                 # build + publish + restart
-#   sudo bash scripts/deploy.sh --migrate       # also apply database migrations
+#   sudo bash scripts/deploy.sh --migrate       # back up, then apply migrations
 #   sudo bash scripts/deploy.sh --pull          # git pull --ff-only first
+#   sudo bash scripts/deploy.sh --no-backup     # skip the pre-migration backup
 #   bash scripts/deploy.sh --dry-run            # print the steps, change nothing
 #
-# A failed API health check rolls the API build and the published bundles back
-# to the previous release automatically.
+# A failed API health check rolls the API build back to the previous release
+# automatically. A --migrate deploy takes a database backup first and aborts if
+# the backup fails; migrations themselves are never rolled back automatically.
 set -euo pipefail
 
 DRY_RUN=0
 MIGRATE=0
 PULL=0
+NO_BACKUP=0
 
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --migrate) MIGRATE=1 ;;
     --pull) PULL=1 ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-backup) NO_BACKUP=1 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $arg (try --help)" >&2; exit 1 ;;
   esac
 done
@@ -124,7 +128,26 @@ if [ -f "$API_ENV" ]; then
   set +a
 fi
 
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/matatu}"
+DB_DUMPED=0
+
 if [ "$MIGRATE" -eq 1 ]; then
+  if [ "$NO_BACKUP" -eq 1 ]; then
+    echo "WARNING: --no-backup given; migrations will run without a fresh database backup." >&2
+  else
+    say "Backing up the database before migrations"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      printf '[dry-run] BACKUP_DIR=%s runuser -u %s -- %s/scripts/backup-db.sh\n' \
+        "$BACKUP_DIR" "${SERVICE_USER:-matatu}" "$REPO_ROOT"
+    else
+      install -d -m 0700 -o "${SERVICE_USER:-matatu}" -g "${SERVICE_USER:-matatu}" "$BACKUP_DIR"
+      runuser -u "${SERVICE_USER:-matatu}" -- \
+        env DATABASE_URL="${DATABASE_URL:?DATABASE_URL must be set in $API_ENV}" \
+        BACKUP_DIR="$BACKUP_DIR" \
+        "$REPO_ROOT/scripts/backup-db.sh"
+    fi
+    DB_DUMPED=1
+  fi
   say "Applying database migrations"
   run corepack pnpm db:deploy
 elif [ "$DRY_RUN" -eq 0 ]; then
@@ -136,6 +159,10 @@ fi
 
 say "Restarting the API"
 run systemctl restart matatu-api
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '[dry-run] poll http://127.0.0.1:%s/api/v1/health/ready for 60s, roll backend/dist back if it never answers\n' "${PORT:-8080}"
+fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
   API_PORT="${PORT:-8080}"
@@ -182,3 +209,12 @@ Deploy complete.
 Previous API build kept at backend/dist.prev; previous bundles at
 $APP_ROOT/apps/<app>/dist.prev.
 EOF
+
+if [ "$MIGRATE" -eq 1 ]; then
+  if [ "$DB_DUMPED" -eq 1 ]; then
+    echo "Database dumped to $BACKUP_DIR before migrations."
+  else
+    echo "Migrations ran without a fresh database dump (--no-backup)." >&2
+  fi
+  echo "Migrations are never rolled back automatically: restore with scripts/restore-db.sh."
+fi

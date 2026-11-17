@@ -47,7 +47,8 @@ commit it; `.gitignore` already excludes `.env*`.
   secrets. `FIELD_ENCRYPTION_KEY` encrypts phone numbers and TOTP secrets; there
   is no automatic re-encryption, so rotating it needs a planned migration.
 - `METRICS_TOKEN` is a bearer token (`openssl rand -hex 32`). When it is empty,
-  `GET /api/v1/metrics` returns 404: metrics are never public by default.
+  `GET /api/v1/metrics` returns 404 on loopback; through Caddy it is always 404.
+  Metrics are never public.
 - `MPESA_CALLBACK_TOKEN` authenticates callback payloads. It is required when
   `NODE_ENV=production`.
 - Staging keeps `PAYOUT_MODE=disabled` and sandbox Daraja credentials; live B2C
@@ -109,9 +110,11 @@ BASE=https://api.staging.example.com
 curl -fsS $BASE/api/v1/health/live
 curl -fsS $BASE/api/v1/health/ready
 
-# Metrics fail closed without the token, then succeed with it.
-curl -s -o /dev/null -w '%{http_code}\n' $BASE/api/v1/metrics            # 404 if METRICS_TOKEN is empty, 401 if set
-curl -fsS -H "Authorization: Bearer $METRICS_TOKEN" $BASE/api/v1/metrics | head
+# Metrics are never public: Caddy answers 404 whatever token is sent.
+curl -s -o /dev/null -w '%{http_code}\n' $BASE/api/v1/metrics               # 404
+# Scraped from loopback, they fail closed without the token and succeed with it.
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/v1/metrics                         # 401
+curl -fsS -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/api/v1/metrics | head
 
 # CORS: an unlisted origin is rejected.
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://evil.example' $BASE/api/v1/health/live   # 403
@@ -168,18 +171,20 @@ DATABASE_URL=postgresql://.../matatu_restore corepack pnpm db:deploy
 
 ## 7. Metrics and alerts
 
-Prometheus scrape job:
+Prometheus scrape job. Scrape loopback directly: `deploy/Caddyfile.example`
+answers 404 on `/api/v1/metrics` from the internet, so the token never travels
+over the public host.
 
 ```yaml
 scrape_configs:
   - job_name: matatu-api
-    scheme: https
+    scheme: http
     metrics_path: /api/v1/metrics
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/matatu-metrics-token
     static_configs:
-      - targets: ["api.staging.example.com:443"]
+      - targets: ["127.0.0.1:8080"]
 ```
 
 Useful series:

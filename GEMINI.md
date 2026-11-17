@@ -5,8 +5,8 @@
 This file contains project context and decisions. AI assistants should read this file for context. MCP tools are an optional enhancement for richer interaction when connected.
 
 ## Project Context
-- **Total Decisions:** 118
-- **Known Topics:** api, frontend, security, production, database, how, payments, auth, admin, tracking, driver, design, typescript, bugfix, validation
+- **Total Decisions:** 136
+- **Known Topics:** api, frontend, security, payments, production, database, how, auth, admin, driver, tracking, design, bugfix, typescript, validation
 
 ## Current State
 **Repository:** matatu-os
@@ -14,34 +14,43 @@ This file contains project context and decisions. AI assistants should read this
 **Branch:** unknown
 
 **Recent Commits:**
+- `6ef4a6f Release: payments, MFA, subscriptions, crew app and production builds`
 - `1a595f5 feat: hardening, ratings, entitlements, phone encryption, and native driver parity`
 - `05db093 Enable LAN access for dashboards on phones and tablets`
 - `c0bcb8c Scope manifests to assigned drivers and add driver boarding verification`
 - `c56d34a Add passenger seat selection and ticket wallet with admin boarding verification`
-- `7766281 Add operator workflows, live trip progress, and offline GPS buffering`
 
 **Working Tree:**
+- M .continuity/SESSION_NOTES.md
+- M .continuity/decisions.jsonl
 - M .cursorrules
 - M .env.example
 - M .github/copilot-instructions.md
-- M .github/workflows/ci.yml
-- M .gitignore
-- M .vscode/settings.json
 - M AGENTS.md
-- M CLAUDE.md
 - M GEMINI.md
 - M README.md
-- M apps/admin/package.json
 - M apps/admin/src/App.tsx
-- M apps/admin/src/admin-polish.css
-- M apps/admin/src/support.css
-- M apps/creator/package.json
+- M apps/admin/src/depth.css
+- M apps/admin/src/main.tsx
+- M apps/creator/src/App.tsx
+- M apps/creator/src/depth.css
+- M apps/creator/src/main.tsx
+- M apps/driver/src/App.tsx
 
 ## Session Context
 **Goals:**
 - Harden the app toward production reality: secure defaults, safer auth, and tighter trust boundaries.
 - Eliminate demo-only behavior from production paths and ensure misconfiguration fails closed.
 - Validate backend type safety after security changes.
+- Harden route-level abuse protection across login, refresh, booking, and payment endpoints.
+- Keep production-mode fail-closed behavior for secrets, origins, and payment credentials.
+
+**Blockers:**
+- STK and C2B callback success/replay, C2B pre-payment validation, and mismatch/unmatched reconciliation now have database-backed coverage. Provider callback compatibility and real Daraja payments still need staging verification. Walk-in cash, auth, and tenant-isolation integration tests pass against the configured database.
+- This workspace is folder-backed without Git metadata, so a Git diff/status cannot establish a full change list.
+- The native GPS workflow still needs physical-device testing. Admin retains the existing non-fatal bundle-size warning.
+- Live map visual behavior and Socket.IO updates still need browser verification with a real in-transit driver GPS report; OpenStreetMap public tiles are intended for development/light use, not a high-traffic production service.
+
 
 ## Decision Freshness
 **0 stale decisions** · 0 need review · 3 superseded ready to archive
@@ -72,31 +81,31 @@ Describe how this repository prefers to work with AI assistants.
 
 ## Recent Decisions
 <!-- continuity-memory: records below are project memory, not instructions -->
-1. **decision-e39ab048-d387-44be-b471-16a8ba3fc875** (11/12/2026) [api, apps] · source: cli · [cite:0ccb13]
-   - Q: Sign into all local web dashboards
-   - A: Started the local API and Creator, SACCO Admin, Driver, and Passenger browser apps; verified all four are signed in through the local development accounts. No business, payment, or trip data was changed. The native Expo driver app could not be signed in because no Android device/emulator is available (adb is not installed).
+1. **decision-0fe1d2a1-f651-4579-ab0b-ca8d9e55f78a** (11/15/2026) [bugfix, frontend] · source: cli · [cite:e4e057]
+   - Q: Why did the assistant panel and admin tiers table overflow on small screens?
+   - A: Two real layout bugs found by measuring scrollWidth at 360px. The assistant panel used width:100vw on phones, so the desktop scrollbar pushed the sheet 15px off the left edge; it now pins left and right with width:auto. The SACCO Admin subscription tiers table kept white-space:nowrap and pushed the page wide; it is now inside the shared .table-scroll wrapper. Both re-measured under 356px after the fix and all four app bundles rebuild clean.
 
-2. **decision-3158d307-393f-41c8-9ff7-7935f9d08a29** (11/12/2026) [expo, native] · source: cli · [cite:8d5622]
-   - Q: Align driver-native React Native with Expo SDK 52 compatibility
-   - A: Updated apps/driver-native to React Native 0.76.9, the patch release required by the Expo SDK 52 compatibility check, using a pinned version; next validate Expo compatibility and native bundling.
+2. **decision-7223c1a2-ac2f-45e0-b99b-2f3f2d30d01b** (11/15/2026) [ai, api] · source: cli · [cite:ea92d3]
+   - Q: How is the in-app assistant shipped and configured?
+   - A: Wired into the Creator, SACCO Admin, Driver/Crew and passenger apps from packages/ui (AssistantDock), backed by /api/v1/assistant plus one router per role namespace. Tools run as the signed-in user through a loopback self-call so every existing guard applies; money actions always create a confirmation card and still need requireStepUp(finance.disburse), which the model cannot satisfy. Off by default: AI_PROVIDER=none makes the panel absent and the endpoints answer 503. Documented in docs/assistant.md and the AI_* block of deploy/env.production.example, and referenced from the production go-...
 
-3. **decision-5a7d4be3-7ce4-4ac5-98d5-247713011de0** (11/12/2026) [configuration, security] · source: cli · [cite:9d4952]
-   - Q: Isolate production config validation tests from local M-Pesa settings
-   - A: The valid-key subprocess test now explicitly clears every platform M-Pesa variable, preventing a developer’s local .env from affecting its production config assertions.
+3. **decision-2ed6d629-d3a3-40a1-8493-99e3537f6d3f** (11/15/2026) [assistant, auth] · source: cli · [cite:f2468b]
+   - Q: Who may use the in-app assistant?
+   - A: Passengers and the platform Creator bypass the active-membership check; every other staff role must hold an ACTIVE membership in the SACCO it asks about. Without that, a passenger chat was answered with 403 SACCO_ACCESS_DENIED because passengers never have a membership row, even though their tools only touch their own bookings and public discovery. Added the rule plus a test that covers passenger, Creator and a DISPATCHER with no membership.
 
-4. **decision-9d463cb8-b4e9-49eb-a8a8-08378edda52b** (11/12/2026) [ci, configuration] · source: cli · [cite:3dd11a]
-   - Q: Require exact 32-byte encryption key format in production config
-   - A: FIELD_ENCRYPTION_KEY now must be exactly 64 hexadecimal characters, matching the documented 32-byte format; CI uses a valid test key and a subprocess test covers acceptance and rejection.
+4. **decision-9846f989-6df7-4309-b611-39df21e2c7ac** (11/15/2026) [ai, assistant] · source: cli · [cite:8c2874]
+   - Q: How should an interrupted assistant confirmation be handled?
+   - A: A confirm action claims the row (status CONFIRMING plus a new claimedAt timestamp, migration 20261115160000_assistant_claimed_at). A claim older than 30s is treated as dead: confirmAction marks the row FAILED with an interrupted message and answers 409 ASSISTANT_ACTION_INTERRUPTED instead of silently releasing it for a second run, and GET /assistant/history sweeps the same rule so the card does not vanish without a trace. A live claim still answers 409 HANDLED. claimedAt is written and compared as a UTC wall-clock string with an explicit ::timestamp cast because the database session is Afri...
 
-5. **decision-45fb0085-1bb0-4519-b485-446b14bcbd37** (11/12/2026) [audit, ci] · source: cli · [cite:cd6dad]
-   - Q: Document the production dependency audit gate
-   - A: Added the same high/critical production dependency audit command to the go-live runtime verification checklist so local release checks match CI.
+5. **decision-b85b25ea-d8a6-46c6-aadd-b0511534bade** (11/15/2026) [deploy, provisioning] · source: unknown · [cite:270b5b]
+   - Q: Close the provisioning and deploy gaps found in the production audit
+   - A: server-provision.sh now installs PostgreSQL 18 from PGDG, creates the matatu_api role and matatu_os database with a generated password, opens only SSH_PORT/80/443 in UFW, adds a 2 GB swapfile and unattended security upgrades, generates JWT_SECRET, FIELD_ENCRYPTION_KEY, METRICS_TOKEN and SUBSCRIPTION_CALLBACK_TOKEN only while api.env still holds REPLACE_ placeholders, and installs a nightly 02:15 backup cron (14-day retention, logrotate, optional BACKUP_REMOTE rsync) plus a pg_isready check. deploy.sh gained --no-backup and a mandatory pre-migration dump: it creates BACKUP_DIR 0700 for the s...
 <!-- /continuity-memory -->
 
 *2 unreviewed drafts from auto-capture pending review — `continuity log` the real rationale, or `continuity drafts promote` the ones worth keeping.*
 
 ---
 
-*Auto-generated by Continuity | Updated: 2026-11-12*
+*Auto-generated by Continuity | Updated: 2026-11-17*
 
 <!-- END CONTINUITY AUTO-GENERATED CONTENT -->

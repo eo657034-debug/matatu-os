@@ -132,8 +132,28 @@ const envSchema = z.object({
     ),
   AT_API_KEY: z.string().optional(),
   AT_USERNAME: z.string().optional(),
-  AT_SENDER_ID: z.string().optional()
+  AT_SENDER_ID: z.string().optional(),
+  // Operator assistant. "none" keeps the whole feature off (the routes answer
+  // 503), so a deployment without a real model key never half-works.
+  AI_PROVIDER: z.enum(["none", "openai", "anthropic"]).default("none"),
+  AI_API_KEY: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || undefined)
+    .refine((value) => value === undefined || value.length >= 20, "AI_API_KEY must be a real provider key"),
+  AI_MODEL: z.string().trim().optional(),
+  AI_BASE_URL: optionalUrl,
+  AI_DAILY_MESSAGES: z.coerce.number().int().positive().max(2000).default(200),
+  // Assistant actions expire unsent, so a forgotten confirmation card cannot be
+  // pressed hours later against a changed fare or payout.
+  AI_ACTION_TTL_MINUTES: z.coerce.number().int().positive().max(120).default(15)
 }).superRefine((value, ctx) => {
+  if (value.AI_PROVIDER !== "none" && !value.AI_API_KEY) {
+    ctx.addIssue({ code: "custom", path: ["AI_API_KEY"], message: "AI_API_KEY is required when AI_PROVIDER is set" });
+  }
+  if (value.AI_PROVIDER !== "none" && !value.AI_MODEL) {
+    ctx.addIssue({ code: "custom", path: ["AI_MODEL"], message: "AI_MODEL is required when AI_PROVIDER is set (for example gpt-4o-mini or claude-sonnet-4-5)" });
+  }
   const production = value.NODE_ENV === "production";
   const origins: Array<{ field: "WEB_ORIGIN" | "ADDITIONAL_WEB_ORIGINS"; origin: string }> = [
     { field: "WEB_ORIGIN", origin: value.WEB_ORIGIN },

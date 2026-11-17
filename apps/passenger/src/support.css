@@ -1049,3 +1049,37 @@
 .support-panel .support-install {
   margin-bottom: 16px;
 }
+
+/* Hash pages: a persistent page strip under the top bar. */
+.passenger-shell .page-tabs {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  max-width: 1250px;
+  margin: 0 auto;
+  padding: 14px 5vw 0;
+}
+
+.passenger-shell .page-tabs a {
+  background: #fff;
+  border-color: #e6ddd2;
+}
+
+.passenger-shell .results:has(> .booking:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.passenger-shell .results > .booking:only-child {
+  width: 100%;
+  max-width: 580px;
+  margin: 0 auto;
+}
+
+.passenger-shell .page-title {
+  margin: 0 0 12px;
+}
+
+@media (max-width: 380px) {
+  .passenger-shell .signout span { display: none; }
+  .passenger-shell .network-badge { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

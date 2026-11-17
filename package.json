@@ -10,7 +10,7 @@
     "dev:driver": "corepack pnpm --filter @matatu/driver dev",
     "dev:passenger": "corepack pnpm --filter @matatu/passenger dev",
     "dev:all": "corepack pnpm --parallel --filter @matatu/api --filter @matatu/admin --filter @matatu/creator --filter @matatu/driver --filter @matatu/passenger dev",
-    "apps:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\launch-desktop.ps1",
+    "apps:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-desktop.ps1",
     "build": "corepack pnpm -r --workspace-concurrency=1 build",
     "release:build": "node scripts/release-build.mjs",
     "rehearse:production": "node scripts/rehearse-production.mjs",
@@ -23,7 +23,8 @@
     "db:migrate": "prisma migrate dev --schema prisma/schema.prisma",
     "db:deploy": "prisma migrate deploy --schema prisma/schema.prisma",
     "db:seed": "corepack pnpm --filter @matatu/api seed",
-    "db:studio": "prisma studio --schema prisma/schema.prisma"
+    "db:studio": "prisma studio --schema prisma/schema.prisma",
+    "apps:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-matatu-apps.ps1"
   },
   "devDependencies": {
     "@prisma/client": "6.19.3",

@@ -18,6 +18,9 @@ This is the next operational procedure to move Matatu OS from a validated codeba
 - Set `PUBLIC_API_BASE_URL` to the HTTPS public API origin that Daraja can reach.
 - Set `TRUST_PROXY` explicitly: `true` means exactly one trusted hop (the reference Caddy deployment), a number sets an explicit hop count, and `false` is only for clients connecting directly. Production startup fails when it is unset, and the API normalises `true` to one hop so a spoofed `X-Forwarded-For` cannot escape per-IP rate limits.
 - Ensure `MFA_REQUIRED_ROLES=CREATOR,SACCO_ADMIN`.
+- Leave `AI_PROVIDER=none` unless the in-app assistant is wanted; if it is, set
+  `AI_API_KEY` and `AI_MODEL`, keep `AI_DAILY_MESSAGES` sane, and walk the checks in
+  `docs/assistant.md` (reads, a payout card, and the authenticator refusal).
 - Set `PAYOUT_MODE=disabled` until the live payout path is validated.
 - Set `SUBSCRIPTION_CALLBACK_URL` to the public HTTPS subscription callback (or rely on `PUBLIC_API_BASE_URL`) and give it a `SUBSCRIPTION_CALLBACK_TOKEN` (or keep `MPESA_CALLBACK_TOKEN`). A distinct token is recommended. See `docs/subscriptions.md`.
 
@@ -29,7 +32,7 @@ This is the next operational procedure to move Matatu OS from a validated codeba
 - Run staging callbacks with real provider credentials before moving to production.
 - Premium subscription billing *always* uses the platform `MPESA_*` account, so that set is required whenever Premium is sold: consumer key/secret, short code, passkey, and a complete callback URL. A partial set fails startup; an empty set leaves subscription checkout returning `503`. Tenant payments never use it.
 - Before enabling Premium sales, confirm the platform short code can receive STK, `SUBSCRIPTION_CALLBACK_URL` is reachable, and one test payment activates and expires correctly. See `docs/subscriptions.md`.
-- Stale STK attempts are reconciled before closing: the settlement and subscription sweeps query Daraja and only close cleanly on a terminal failure. A success, a live prompt, or an unreadable answer is flagged `RECONCILIATION_REQUIRED`; check `/api/v1/metrics` for `matatu_stale_payments_reconciliation_total` and reconcile any hits against the M-Pesa statement before the next payout run.
+- Stale STK attempts are reconciled before closing: the settlement and subscription sweeps query Daraja and only close cleanly on a terminal failure. A success, a live prompt, or an unreadable answer is flagged `RECONCILIATION_REQUIRED`; check the `matatu_stale_payments_reconciliation_total` series from the loopback Prometheus scrape (`127.0.0.1:8080/api/v1/metrics`; the path is 404 from the internet) and reconcile any hits against the M-Pesa statement before the next payout run.
 
 ## 4. Operational controls
 

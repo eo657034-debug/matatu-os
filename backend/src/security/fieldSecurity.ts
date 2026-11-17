@@ -6,9 +6,9 @@ import { blindIndexPhone, decryptField, encryptField, isEncryptedField } from ".
  * operation:
  *  - writes to User store the phone as an encrypted envelope and a
  *    deterministic blind index (phoneHash) used for equality lookups;
- *  - writes to Payment and Payout store the M-Pesa number as an encrypted
- *    envelope only (those rows are looked up by booking/reference, never by
- *    phone);
+ *  - writes to Payment, Payout and VehicleSubscriptionPayment store the M-Pesa
+ *    number as an encrypted envelope only (those rows are looked up by
+ *    booking/invoice/reference, never by phone);
  *  - filters on `where.phone` for User are rewritten to `where.phoneHash`, so
  *    callers (login, walk-in booking) keep passing plaintext and the correct
  *    row is found;
@@ -51,7 +51,7 @@ function rewritePhoneFilter(where: unknown): void {
   if ("phone" in record) {
     const value = record.phone;
     if (typeof value === "string") {
-      record.phoneHash = value;
+      record.phoneHash = blindIndexPhone(value);
       delete record.phone;
     } else if (value && typeof value === "object") {
       const filter = value as Rec;
@@ -91,7 +91,11 @@ function decryptPhoneLeaves(node: unknown): unknown {
 
 function transformArgs(model: string | undefined, operation: string, args: Rec | undefined): Rec | undefined {
   if (!args) return args;
-  const phoneModel = model === "User" || model === "Payment" || model === "Payout" || model === "Subscription";
+  const phoneModel = model === "User"
+    || model === "Payment"
+    || model === "Payout"
+    || model === "Subscription"
+    || model === "VehicleSubscriptionPayment";
   if (phoneModel) {
     if (WRITE_OPERATIONS.has(operation)) {
       const withBlindIndex = model === "User";

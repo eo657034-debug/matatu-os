@@ -43,6 +43,48 @@ enum SubscriptionSource {
   MANUAL
 }
 
+enum VehicleSubscriptionStatus {
+  PENDING_ACTIVATION
+  ACTIVE
+  GRACE
+  OVERDUE
+  CANCELLED
+}
+
+enum VehicleBillingAssignmentStatus {
+  PENDING
+  ACTIVE
+  DECLINED
+  REVOKED
+}
+
+enum VehicleBillingInvoiceKind {
+  ACTIVATION
+  RENEWAL
+}
+
+enum VehicleBillingInvoiceStatus {
+  OPEN
+  PAID
+  OVERDUE
+  VOID
+  REFUNDED
+}
+
+enum VehicleBillingPaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REVERSED
+  REFUNDED
+}
+
+enum VehicleBillingPayerMode {
+  DRIVER_FUNDED
+  SACCO_CONSOLIDATED
+  BOTH
+}
+
 enum TripStatus {
   SCHEDULED
   BOARDING
@@ -92,68 +134,116 @@ enum RefundStatus {
 }
 
 model User {
-  id           String           @id @default(cuid())
-  phone        String
-  phoneHash    String?          @unique
-  displayName  String
-  passwordHash String
-  role         UserRole
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  memberships  Membership[]
-  sessions     Session[]
-  driver       Driver?
-  vehicleOwner VehicleOwner?
-  bookings     Booking[]
-  auditEvents  AuditEvent[]
-  incidents    IncidentReport[]
-  payouts      Payout[]         @relation("PayoutRequester")
-  payoutApprovals Payout[]      @relation("PayoutApprover")
-  ratingsGiven DriverRating[]
-  mfaFactors   MfaFactor[]
-  mfaRecoveryCodes MfaRecoveryCode[]
-  stepUpGrants StepUpGrant[]
-  staffInvites StaffInvite[]
-  vehicleChecks VehicleCheck[]
-  vehicleServices VehicleServiceRecord[]
+  id                                String                       @id @default(cuid())
+  phone                             String
+  phoneHash                         String?                      @unique
+  displayName                       String
+  passwordHash                      String
+  role                              UserRole
+  createdAt                         DateTime                     @default(now())
+  updatedAt                         DateTime                     @updatedAt
+  memberships                       Membership[]
+  sessions                          Session[]
+  driver                            Driver?
+  vehicleOwner                      VehicleOwner?
+  bookings                          Booking[]
+  auditEvents                       AuditEvent[]
+  incidents                         IncidentReport[]
+  payouts                           Payout[]                     @relation("PayoutRequester")
+  payoutApprovals                   Payout[]                     @relation("PayoutApprover")
+  ratingsGiven                      DriverRating[]
+  mfaFactors                        MfaFactor[]
+  mfaRecoveryCodes                  MfaRecoveryCode[]
+  stepUpGrants                      StepUpGrant[]
+  staffInvites                      StaffInvite[]
+  vehicleChecks                     VehicleCheck[]
+  vehicleServices                   VehicleServiceRecord[]
+  assistantMessages                 AssistantMessage[]
+  assistantActions                  AssistantAction[]
+  vehicleBillingAssignmentsProposed VehicleBillingAssignment[]   @relation("VehicleBillingAssignmentProposer")
+  vehicleSubscriptionPayments       VehicleSubscriptionPayment[] @relation("VehicleSubscriptionPaymentPayer")
+}
+
+/// One turn of an assistant conversation. Stored server-side so the dock
+/// survives a reload, and so an operator can be shown exactly what was said.
+model AssistantMessage {
+  id        String   @id @default(cuid())
+  userId    String
+  saccoId   String?
+  role      String
+  content   String
+  actionIds Json?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+/// A write the assistant proposed that a human must confirm before it runs.
+/// Read-only tools never create one; money and destructive tools always do.
+model AssistantAction {
+  id             String    @id @default(cuid())
+  userId         String
+  saccoId        String
+  tool           String
+  risk           String
+  scope          String?
+  status         String    @default("PENDING")
+  summary        String
+  input          Json
+  idempotencyKey String?
+  result         Json?
+  error          String?
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+  confirmedAt    DateTime?
+  claimedAt      DateTime?
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, createdAt])
+  @@index([expiresAt])
 }
 
 model Session {
-  id           String    @id @default(cuid())
-  userId       String
-  tokenHash    String    @unique
+  id            String    @id @default(cuid())
+  userId        String
+  tokenHash     String    @unique
   prevTokenHash String?
-  expiresAt    DateTime
-  revokedAt    DateTime?
-  createdAt    DateTime  @default(now())
-  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, revokedAt, expiresAt])
   @@index([prevTokenHash])
 }
 
 model Sacco {
-  id            String                 @id @default(cuid())
-  name          String
-  registration  String                 @unique
-  active        Boolean                @default(true)
-  plan          SaccoPlan              @default(BASIC)
-  createdAt     DateTime               @default(now())
-  memberships   Membership[]
-  vehicles      Vehicle[]
-  routes        Route[]
-  trips         Trip[]
-  revenueSplits RevenueSplitRule[]
-  ledgerEntries FinancialLedgerEntry[]
-  incidents     IncidentReport[]
-  payouts       Payout[]
-  driverRatings DriverRating[]
-  staffInvites  StaffInvite[]
-  mpesaAccount  SaccoMpesaAccount?
-  vehicleChecks VehicleCheck[]
-  vehicleServices VehicleServiceRecord[]
-  subscriptions Subscription[]
-  fleetSnapshots FleetSnapshot[]
+  id                          String                       @id @default(cuid())
+  name                        String
+  registration                String                       @unique
+  active                      Boolean                      @default(true)
+  plan                        SaccoPlan                    @default(BASIC)
+  createdAt                   DateTime                     @default(now())
+  memberships                 Membership[]
+  vehicles                    Vehicle[]
+  routes                      Route[]
+  trips                       Trip[]
+  revenueSplits               RevenueSplitRule[]
+  ledgerEntries               FinancialLedgerEntry[]
+  incidents                   IncidentReport[]
+  payouts                     Payout[]
+  driverRatings               DriverRating[]
+  staffInvites                StaffInvite[]
+  mpesaAccount                SaccoMpesaAccount?
+  vehicleChecks               VehicleCheck[]
+  vehicleServices             VehicleServiceRecord[]
+  subscriptions               Subscription[]
+  fleetSnapshots              FleetSnapshot[]
+  vehicleSubscriptions        VehicleSubscription[]
+  vehicleBillingAssignments   VehicleBillingAssignment[]
+  vehicleSubscriptionInvoices VehicleSubscriptionInvoice[]
+  vehicleSubscriptionPayments VehicleSubscriptionPayment[]
 }
 
 /// One paid or granted Premium term. A SACCO's plan is PREMIUM while it has an ACTIVE row whose
@@ -188,6 +278,156 @@ model Subscription {
   @@index([saccoId, status])
   @@index([status, expiresAt])
   @@index([saccoId, createdAt])
+}
+
+/// One billable vehicle. The subscription is the financial source of truth; the
+/// SACCO-level Subscription above remains the plan-entitlement record. A vehicle
+/// has at most one activation invoice and at most one renewal invoice per month.
+model VehicleSubscription {
+  id                 String                       @id @default(cuid())
+  saccoId            String
+  vehicleId          String                       @unique
+  status             VehicleSubscriptionStatus    @default(PENDING_ACTIVATION)
+  billingDriverId    String?
+  amountMinor        Int                          @default(200000)
+  currency           String                       @default("KES")
+  billingAnchorAt    DateTime?
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  nextRenewalAt      DateTime?
+  graceEndsAt        DateTime?
+  activatedAt        DateTime?
+  cancelledAt        DateTime?
+  createdAt          DateTime                     @default(now())
+  updatedAt          DateTime                     @updatedAt
+  sacco              Sacco                        @relation(fields: [saccoId], references: [id])
+  vehicle            Vehicle                      @relation(fields: [vehicleId], references: [id])
+  billingDriver      Driver?                      @relation("VehicleSubscriptionBillingDriver", fields: [billingDriverId], references: [id], onDelete: SetNull)
+  assignments        VehicleBillingAssignment[]
+  invoices           VehicleSubscriptionInvoice[]
+
+  @@index([saccoId, status])
+  @@index([status, nextRenewalAt])
+  @@index([billingDriverId, status])
+}
+
+/// A driver's pending or accepted responsibility for a vehicle's subscription.
+/// activeKey/pendingKey are nullable unique guards: the database allows one
+/// ACTIVE assignment and one PENDING reassignment per vehicle at a time.
+model VehicleBillingAssignment {
+  id                    String                         @id @default(cuid())
+  saccoId               String
+  vehicleId             String
+  driverId              String
+  status                VehicleBillingAssignmentStatus @default(PENDING)
+  activeKey             String?                        @unique
+  pendingKey            String?                        @unique
+  proposedById          String?
+  note                  String?
+  proposedAt            DateTime                       @default(now())
+  acceptedAt            DateTime?
+  declinedAt            DateTime?
+  endedAt               DateTime?
+  createdAt             DateTime                       @default(now())
+  updatedAt             DateTime                       @updatedAt
+  sacco                 Sacco                          @relation(fields: [saccoId], references: [id])
+  vehicle               Vehicle                        @relation(fields: [vehicleId], references: [id])
+  driver                Driver                         @relation("VehicleBillingAssignments", fields: [driverId], references: [id])
+  proposedBy            User?                          @relation("VehicleBillingAssignmentProposer", fields: [proposedById], references: [id], onDelete: SetNull)
+  vehicleSubscription   VehicleSubscription?           @relation(fields: [vehicleSubscriptionId], references: [id])
+  vehicleSubscriptionId String?
+
+  @@index([vehicleId, status])
+  @@index([driverId, status])
+}
+
+/// Immutable billing snapshot. billingDriverId is copied from the accepted
+/// assignment at issue time, so a later reassignment never moves an old debt.
+model VehicleSubscriptionInvoice {
+  id              String                       @id @default(cuid())
+  invoiceNumber   String                       @unique
+  saccoId         String
+  vehicleId       String
+  subscriptionId  String
+  billingDriverId String?
+  kind            VehicleBillingInvoiceKind
+  status          VehicleBillingInvoiceStatus  @default(OPEN)
+  periodKey       String
+  periodStart     DateTime
+  periodEnd       DateTime
+  issuedAt        DateTime                     @default(now())
+  dueAt           DateTime
+  graceEndsAt     DateTime
+  amountMinor     Int
+  currency        String                       @default("KES")
+  description     String
+  paidAt          DateTime?
+  voidedAt        DateTime?
+  refundedAt      DateTime?
+  createdAt       DateTime                     @default(now())
+  updatedAt       DateTime                     @updatedAt
+  sacco           Sacco                        @relation(fields: [saccoId], references: [id])
+  vehicle         Vehicle                      @relation(fields: [vehicleId], references: [id])
+  subscription    VehicleSubscription          @relation(fields: [subscriptionId], references: [id])
+  billingDriver   Driver?                      @relation("VehicleSubscriptionInvoiceBillingDriver", fields: [billingDriverId], references: [id], onDelete: SetNull)
+  payments        VehicleSubscriptionPayment[]
+
+  @@unique([vehicleId, periodKey])
+  @@index([saccoId, status, dueAt])
+  @@index([billingDriverId, status])
+  @@index([status, dueAt])
+}
+
+/// A single STK attempt against one invoice. Only a verified callback with an
+/// exact amount and a non-empty M-Pesa receipt may move this row to SUCCESS.
+model VehicleSubscriptionPayment {
+  id                String                      @id @default(cuid())
+  invoiceId         String
+  saccoId           String
+  vehicleId         String
+  payerUserId       String?
+  payerRole         String?
+  phone             String?
+  amountMinor       Int
+  currency          String                      @default("KES")
+  status            VehicleBillingPaymentStatus @default(PENDING)
+  provider          String                      @default("MPESA")
+  checkoutRequestId String?                     @unique
+  merchantRequestId String?
+  providerRef       String?                     @unique
+  idempotencyKey    String                      @unique
+  resultCode        Int?
+  failureReason     String?
+  verifiedAt        DateTime?
+  refundedAt        DateTime?
+  reversalRef       String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  invoice           VehicleSubscriptionInvoice  @relation(fields: [invoiceId], references: [id])
+  sacco             Sacco                       @relation(fields: [saccoId], references: [id])
+  vehicle           Vehicle                     @relation(fields: [vehicleId], references: [id])
+  payer             User?                       @relation("VehicleSubscriptionPaymentPayer", fields: [payerUserId], references: [id], onDelete: SetNull)
+  events            PaymentEvent[]
+
+  @@index([invoiceId, status])
+  @@index([saccoId, status, createdAt])
+}
+
+/// Platform-wide billing policy. Rows are read with defaults if absent; the
+/// singleton id keeps configuration auditable and avoids per-SACCO drift.
+model PlatformBillingSettings {
+  id                      String                  @id @default("global")
+  priceMinor              Int                     @default(200000)
+  currency                String                  @default("KES")
+  payerMode               VehicleBillingPayerMode @default(BOTH)
+  graceDays               Int                     @default(3)
+  reminderDaysBefore      Int[]                   @default([7, 3])
+  enabled                 Boolean                 @default(false)
+  restrictOverdueFeatures Boolean                 @default(false)
+  restrictableFeatures    String[]                @default([])
+  updatedById             String?
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
 }
 
 /// Daily high-water mark of a SACCO's active vehicle count. The monthly price is the highest
@@ -296,37 +536,44 @@ model OutboxMessage {
 }
 
 model Driver {
-  id          String          @id @default(cuid())
-  userId      String          @unique
-  licenseNo   String          @unique
-  verifiedAt  DateTime?
-  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  assignments VehicleDriver[]
-  trips       Trip[]
-  ratings     DriverRating[]
+  id                   String                       @id @default(cuid())
+  userId               String                       @unique
+  licenseNo            String                       @unique
+  verifiedAt           DateTime?
+  user                 User                         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assignments          VehicleDriver[]
+  trips                Trip[]
+  ratings              DriverRating[]
+  billingSubscriptions VehicleSubscription[]        @relation("VehicleSubscriptionBillingDriver")
+  billingAssignments   VehicleBillingAssignment[]   @relation("VehicleBillingAssignments")
+  subscriptionInvoices VehicleSubscriptionInvoice[] @relation("VehicleSubscriptionInvoiceBillingDriver")
 }
 
 model Vehicle {
-  id           String           @id @default(cuid())
-  saccoId      String
-  fleetNumber  String
-  plateNumber  String
-  capacity     Int
-  vehicleClass VehicleClass     @default(FOURTEEN_SEATER)
-  modelName    String?
-  ownerId      String?
-  active       Boolean          @default(true)
-  odometerKm   Int?
-  lastServiceAt DateTime?
-  serviceDueAt DateTime?
-  serviceDueKm Int?
-  sacco        Sacco            @relation(fields: [saccoId], references: [id])
-  owner        VehicleOwner?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
-  assignments  VehicleDriver[]
-  trips        Trip[]
-  incidents    IncidentReport[]
-  checks       VehicleCheck[]
-  serviceRecords VehicleServiceRecord[]
+  id                   String                       @id @default(cuid())
+  saccoId              String
+  fleetNumber          String
+  plateNumber          String
+  capacity             Int
+  vehicleClass         VehicleClass                 @default(FOURTEEN_SEATER)
+  modelName            String?
+  ownerId              String?
+  active               Boolean                      @default(true)
+  odometerKm           Int?
+  lastServiceAt        DateTime?
+  serviceDueAt         DateTime?
+  serviceDueKm         Int?
+  sacco                Sacco                        @relation(fields: [saccoId], references: [id])
+  owner                VehicleOwner?                @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  assignments          VehicleDriver[]
+  trips                Trip[]
+  incidents            IncidentReport[]
+  checks               VehicleCheck[]
+  serviceRecords       VehicleServiceRecord[]
+  subscription         VehicleSubscription?
+  billingAssignments   VehicleBillingAssignment[]
+  subscriptionInvoices VehicleSubscriptionInvoice[]
+  subscriptionPayments VehicleSubscriptionPayment[]
 
   @@unique([saccoId, fleetNumber])
   @@unique([saccoId, plateNumber])
@@ -392,27 +639,27 @@ model FareRule {
 }
 
 model Trip {
-  id          String           @id @default(cuid())
-  saccoId     String
-  routeId     String
-  vehicleId   String
-  driverId    String
-  status      TripStatus       @default(SCHEDULED)
-  scheduledAt DateTime
-  startedAt   DateTime?
-  completedAt DateTime?
-  sacco       Sacco            @relation(fields: [saccoId], references: [id])
-  route       Route            @relation(fields: [routeId], references: [id])
-  vehicle     Vehicle          @relation(fields: [vehicleId], references: [id])
-  driver      Driver           @relation(fields: [driverId], references: [id])
-  bookings    Booking[]
-  seats       BookingSeat[]
+  id             String           @id @default(cuid())
+  saccoId        String
+  routeId        String
+  vehicleId      String
+  driverId       String
+  status         TripStatus       @default(SCHEDULED)
+  scheduledAt    DateTime
+  startedAt      DateTime?
+  completedAt    DateTime?
+  sacco          Sacco            @relation(fields: [saccoId], references: [id])
+  route          Route            @relation(fields: [routeId], references: [id])
+  vehicle        Vehicle          @relation(fields: [vehicleId], references: [id])
+  driver         Driver           @relation(fields: [driverId], references: [id])
+  bookings       Booking[]
+  seats          BookingSeat[]
   boardingPasses BoardingPass[]
-  refunds     Refund[]
-  locations   TripLocation[]
-  incidents   IncidentReport[]
-  ratings     DriverRating[]
-  checks      VehicleCheck[]
+  refunds        Refund[]
+  locations      TripLocation[]
+  incidents      IncidentReport[]
+  ratings        DriverRating[]
+  checks         VehicleCheck[]
 
   @@index([saccoId, status, scheduledAt])
 }
@@ -460,32 +707,32 @@ model Booking {
 }
 
 model BookingSeat {
-  id               String    @id @default(cuid())
-  bookingId        String
-  tripId           String
-  seatNumber       Int
-  boardedAt        DateTime?
-  boardedByUserId  String?
-  boardingStageId  String?
-  createdAt        DateTime  @default(now())
-  booking          Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  trip             Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  id              String    @id @default(cuid())
+  bookingId       String
+  tripId          String
+  seatNumber      Int
+  boardedAt       DateTime?
+  boardedByUserId String?
+  boardingStageId String?
+  createdAt       DateTime  @default(now())
+  booking         Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  trip            Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
 
   @@unique([bookingId, seatNumber])
   @@index([tripId, seatNumber])
 }
 
 model BoardingPass {
-  id               String            @id @default(cuid())
-  bookingId        String            @unique
-  tripId           String
-  status           BoardingPassStatus @default(ACTIVE)
-  issuedAt         DateTime          @default(now())
-  usedAt           DateTime?
-  usedByUserId     String?
-  revokedAt        DateTime?
-  booking          Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  trip             Trip              @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  id           String             @id @default(cuid())
+  bookingId    String             @unique
+  tripId       String
+  status       BoardingPassStatus @default(ACTIVE)
+  issuedAt     DateTime           @default(now())
+  usedAt       DateTime?
+  usedByUserId String?
+  revokedAt    DateTime?
+  booking      Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  trip         Trip               @relation(fields: [tripId], references: [id], onDelete: Cascade)
 
   @@index([tripId, status])
 }
@@ -536,16 +783,19 @@ model Payment {
 }
 
 model PaymentEvent {
-  id              String   @id @default(cuid())
-  paymentId       String?
-  provider        String
-  providerEventId String   @unique
-  eventType       String
-  payload         Json
-  receivedAt      DateTime @default(now())
-  payment         Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  id                    String                      @id @default(cuid())
+  paymentId             String?
+  subscriptionPaymentId String?
+  provider              String
+  providerEventId       String                      @unique
+  eventType             String
+  payload               Json
+  receivedAt            DateTime                    @default(now())
+  payment               Payment?                    @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  subscriptionPayment   VehicleSubscriptionPayment? @relation(fields: [subscriptionPaymentId], references: [id], onDelete: SetNull)
 
   @@index([paymentId, receivedAt])
+  @@index([subscriptionPaymentId, receivedAt])
   @@index([provider, eventType, receivedAt])
 }
 
@@ -655,31 +905,31 @@ model FinancialLedgerEntry {
   payment       Payment?          @relation(fields: [paymentId], references: [id], onDelete: SetNull)
   payout        Payout?           @relation(fields: [payoutId], references: [id], onDelete: SetNull)
 
-  @@index([saccoId, accountType, createdAt])
   // One split line per account per payment. Replayed callbacks can never
   // double-credit an owner or the SACCO.
   @@unique([paymentId, accountType])
+  @@index([saccoId, accountType, createdAt])
 }
 
 model IncidentReport {
-  id          String           @id @default(cuid())
-  saccoId     String
-  tripId      String?
-  vehicleId   String?
-  reporterId  String?
-  category    String // ACCIDENT, BREAKDOWN, OVER_SPEEDING, POLICE_STOPPAGE, PASSENGER_DISPUTE
-  severity    IncidentSeverity @default(MEDIUM)
-  status      IncidentStatus   @default(REPORTED)
-  description String
-  latitude    Float?
-  longitude   Float?
-  resolvedAt  DateTime?
-  resolution  String?
-  createdAt   DateTime         @default(now())
-  sacco       Sacco            @relation(fields: [saccoId], references: [id])
-  trip        Trip?            @relation(fields: [tripId], references: [id], onDelete: SetNull)
-  vehicle     Vehicle?         @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
-  reporter    User?            @relation(fields: [reporterId], references: [id], onDelete: SetNull)
+  id           String           @id @default(cuid())
+  saccoId      String
+  tripId       String?
+  vehicleId    String?
+  reporterId   String?
+  category     String // ACCIDENT, BREAKDOWN, OVER_SPEEDING, POLICE_STOPPAGE, PASSENGER_DISPUTE
+  severity     IncidentSeverity @default(MEDIUM)
+  status       IncidentStatus   @default(REPORTED)
+  description  String
+  latitude     Float?
+  longitude    Float?
+  resolvedAt   DateTime?
+  resolution   String?
+  createdAt    DateTime         @default(now())
+  sacco        Sacco            @relation(fields: [saccoId], references: [id])
+  trip         Trip?            @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  vehicle      Vehicle?         @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  reporter     User?            @relation(fields: [reporterId], references: [id], onDelete: SetNull)
   vehicleCheck VehicleCheck?
 
   @@index([saccoId, status, severity])
@@ -689,22 +939,22 @@ model IncidentReport {
 /// create an IncidentReport so the same report reaches the manager queue;
 /// the checklist itself stays immutable as evidence of what was checked.
 model VehicleCheck {
-  id          String           @id @default(cuid())
-  saccoId     String
-  vehicleId   String
-  tripId      String?
-  reporterId  String
-  odometerKm  Int?
-  items       Json
-  defects     String?
-  severity    IncidentSeverity?
-  incidentId  String?          @unique
-  createdAt   DateTime         @default(now())
-  sacco       Sacco            @relation(fields: [saccoId], references: [id])
-  vehicle     Vehicle          @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  trip        Trip?            @relation(fields: [tripId], references: [id], onDelete: SetNull)
-  reporter    User             @relation(fields: [reporterId], references: [id], onDelete: Cascade)
-  incident    IncidentReport?  @relation(fields: [incidentId], references: [id], onDelete: SetNull)
+  id         String            @id @default(cuid())
+  saccoId    String
+  vehicleId  String
+  tripId     String?
+  reporterId String
+  odometerKm Int?
+  items      Json
+  defects    String?
+  severity   IncidentSeverity?
+  incidentId String?           @unique
+  createdAt  DateTime          @default(now())
+  sacco      Sacco             @relation(fields: [saccoId], references: [id])
+  vehicle    Vehicle           @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  trip       Trip?             @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  reporter   User              @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+  incident   IncidentReport?   @relation(fields: [incidentId], references: [id], onDelete: SetNull)
 
   @@index([saccoId, createdAt])
   @@index([vehicleId, createdAt])
@@ -713,20 +963,20 @@ model VehicleCheck {
 /// Service and repair history recorded by the SACCO manager. Cost is kept
 /// manager-only; crew see vehicle service dates and mileage, not spend.
 model VehicleServiceRecord {
-  id           String    @id @default(cuid())
+  id           String   @id @default(cuid())
   saccoId      String
   vehicleId    String
   type         String
   description  String
   costMinor    Int?
-  currency     String    @default("KES")
+  currency     String   @default("KES")
   odometerKm   Int?
   servicedAt   DateTime
   recordedById String?
-  createdAt    DateTime  @default(now())
-  sacco        Sacco     @relation(fields: [saccoId], references: [id])
-  vehicle      Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  recordedBy   User?     @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+  sacco        Sacco    @relation(fields: [saccoId], references: [id])
+  vehicle      Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  recordedBy   User?    @relation(fields: [recordedById], references: [id], onDelete: SetNull)
 
   @@index([saccoId, servicedAt])
   @@index([vehicleId, servicedAt])

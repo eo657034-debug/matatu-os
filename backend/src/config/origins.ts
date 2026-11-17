@@ -1,5 +1,14 @@
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
+// Development only: phones and tablets on the same Wi-Fi reach the dashboards by
+// private LAN address. Production never trusts these; it requires the exact
+// configured origins.
+const PRIVATE_NETWORK_ORIGIN = /^https?:\/\/(10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?::\d+)?$/;
+
+export function isPrivateNetworkOrigin(origin: string): boolean {
+  return PRIVATE_NETWORK_ORIGIN.test(origin);
+}
+
 export function splitOrigins(raw: string | undefined): string[] {
   return (raw ?? "")
     .split(",")

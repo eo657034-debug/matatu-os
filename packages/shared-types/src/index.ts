@@ -84,6 +84,120 @@ export interface SubscriptionCheckoutResult {
   idempotent?: boolean;
   message?: string;
 }
+
+export type VehicleSubscriptionStatus = "PENDING_ACTIVATION" | "ACTIVE" | "GRACE" | "OVERDUE" | "CANCELLED";
+export type VehicleBillingAssignmentStatus = "PENDING" | "ACTIVE" | "DECLINED" | "REVOKED";
+export type VehicleBillingInvoiceKind = "ACTIVATION" | "RENEWAL";
+export type VehicleBillingInvoiceStatus = "OPEN" | "PAID" | "OVERDUE" | "VOID" | "REFUNDED";
+export type VehicleBillingPaymentStatus = "PENDING" | "SUCCESS" | "FAILED" | "REVERSED" | "REFUNDED";
+export type VehicleBillingPayerMode = "DRIVER_FUNDED" | "SACCO_CONSOLIDATED" | "BOTH";
+
+export interface VehicleBillingAssignmentSummary {
+  id: string;
+  vehicleId: string;
+  driverId: string;
+  driverName: string;
+  status: VehicleBillingAssignmentStatus;
+  proposedAt: string;
+  acceptedAt: string | null;
+  endedAt: string | null;
+}
+
+export interface VehicleBillingInvoiceSummary {
+  id: string;
+  invoiceNumber: string;
+  vehicleId: string;
+  kind: VehicleBillingInvoiceKind;
+  status: VehicleBillingInvoiceStatus;
+  periodStart: string;
+  periodEnd: string;
+  issuedAt: string;
+  dueAt: string;
+  graceEndsAt: string;
+  amountMinor: number;
+  currency: string;
+  billingDriverId: string | null;
+  receipt: string | null;
+  paidAt: string | null;
+}
+
+export interface VehicleBillingPaymentSummary {
+  id: string;
+  invoiceId: string;
+  status: VehicleBillingPaymentStatus;
+  amountMinor: number;
+  currency: string;
+  receipt: string | null;
+  payerRole: string | null;
+  phoneMasked: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  verifiedAt: string | null;
+}
+
+export interface VehicleSubscriptionSummary {
+  vehicleId: string;
+  fleetNumber: string;
+  plateNumber: string;
+  status: VehicleSubscriptionStatus;
+  amountMinor: number;
+  currency: string;
+  billingDriverId: string | null;
+  billingDriverName: string | null;
+  currentPeriodStart: string | null;
+  currentPeriodEnd: string | null;
+  nextRenewalAt: string | null;
+  graceEndsAt: string | null;
+  activatedAt: string | null;
+  outstandingInvoiceCount: number;
+  outstandingAmountMinor: number;
+  assignment: VehicleBillingAssignmentSummary | null;
+  invoices: VehicleBillingInvoiceSummary[];
+  payments: VehicleBillingPaymentSummary[];
+  serverTime: string;
+}
+
+export interface VehicleBillingCheckoutResult {
+  invoiceId: string;
+  paymentId: string;
+  status: VehicleBillingPaymentStatus;
+  amountMinor: number;
+  currency: string;
+  idempotent?: boolean;
+  message?: string;
+}
+
+export interface PlatformBillingSettingsSummary {
+  priceMinor: number;
+  currency: string;
+  payerMode: VehicleBillingPayerMode;
+  graceDays: number;
+  reminderDaysBefore: number[];
+  enabled: boolean;
+  restrictOverdueFeatures: boolean;
+  restrictableFeatures: string[];
+  updatedAt: string | null;
+}
+
+export interface PlatformVehicleBillingOverview {
+  generatedAt: string;
+  currency: string;
+  totals: {
+    billableVehicles: number;
+    activeSubscriptions: number;
+    pendingActivation: number;
+    grace: number;
+    overdue: number;
+    cancelled: number;
+    mrrMinor: number;
+    confirmedCollectionsMinor: number;
+    outstandingMinor: number;
+    overdueMinor: number;
+    failedPaymentsMinor: number;
+    refundedMinor: number;
+  };
+  settings: PlatformBillingSettingsSummary;
+}
 /** Active SACCO a signed-in person can choose by name. No money, phones, or plan data. */
 export interface PublicNetwork { id: string; name: string; registration: string; }
 export interface VehicleSummary {
@@ -1039,3 +1153,43 @@ export interface AccountErasureResult {
 
 export interface ApiError { code: string; message: string; }export interface ApiEnvelope<T> { data: T; requestId?: string; }
 export interface ApiErrorEnvelope { error: ApiError; }
+
+export interface AssistantStatus {
+  enabled: boolean;
+  dailyMessages: number;
+  actionTtlMinutes: number;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+}
+
+export type AssistantRisk = "read" | "write" | "confirm";
+
+export interface PendingAction {
+  id: string;
+  tool: string;
+  risk: AssistantRisk;
+  scope: MfaScope | null;
+  summary: string;
+  expiresAt: string;
+}
+
+export interface AssistantHistory {
+  messages: AssistantMessage[];
+  actions: PendingAction[];
+}
+
+export interface AssistantReply {
+  messages: AssistantMessage[];
+  actions: PendingAction[];
+}
+
+export interface AssistantActionOutcome {
+  id: string;
+  status: "CONFIRMED" | "CANCELLED";
+  summary?: string;
+}

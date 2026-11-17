@@ -1,11 +1,20 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { explainError, MatatuApiClient } from "@matatu/api-client";
-import { Icon, InstallApp } from "@matatu/ui";
+import { explainError, MatatuApiClient, endSession, resumeSession, sessionRejected, sessionToken, startSession } from "@matatu/api-client";
+import { AssistantDock, Icon, InstallApp, Pages, usePageRoute } from "@matatu/ui";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { BookingDetail, FareQuote, PassengerTripSummary, PublicNetwork, PublicTripTrackingItem, TripProgress, TripSeatMap, UserSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
+const SESSION_KEY = "matatu_passenger_session";
+const PASSENGER_NAV = [
+  { id: "search", label: "Search", icon: "search" },
+  { id: "seat", label: "Seat & pay", icon: "wallet" },
+  { id: "tickets", label: "Tickets", icon: "ticket" },
+  { id: "map", label: "Map", icon: "map" },
+  { id: "help", label: "Help", icon: "help" }
+] as const;
+const PASSENGER_PAGES = PASSENGER_NAV.map(item => item.id);
 
 function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const rad = (value: number) => (value * Math.PI) / 180;
@@ -57,11 +66,23 @@ function App() {
   const [eraseConfirmation, setEraseConfirmation] = useState("");
   const [eraseBusy, setEraseBusy] = useState(false);
   const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [restoreState, setRestoreState] = useState<"idle" | "retrying" | "offline">("idle");
   useEffect(() => {
     document.documentElement.dataset.depthMode = depthMode;
     localStorage.setItem("matatu-os-depth-mode", depthMode);
   }, [depthMode]);
-  useEffect(() => { const token = sessionStorage.getItem("matatu_passenger_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (profile.role !== "PASSENGER") { signOut(); setError("This screen is for passengers. Sign in with the phone number you use to book."); return; } setUser(profile); }).catch(signOut); }, []);
+  async function restoreProfile() {
+    try {
+      const profile = await api.me();
+      if (profile.role !== "PASSENGER") { signOut(); setError("This screen is for passengers. Sign in with the phone number you use to book."); return; }
+      setUser(profile);
+      setRestoreState("idle");
+    } catch (cause) {
+      if (sessionRejected(cause)) { signOut(); return; }
+      setRestoreState("offline");
+    }
+  }
+  useEffect(() => { if (resumeSession(api, SESSION_KEY)) void restoreProfile(); }, []);
   useEffect(() => {
     if (!user) { setNetworks([]); return; }
     let active = true;
@@ -119,8 +140,8 @@ function App() {
   const visibleTracking = trackingNetworkId === saccoId.trim() ? activeTracking : [];
   const progressFor = (tripId: string): TripProgress | null => visibleTracking.find(item => item.tripId === tripId)?.progress ?? null;
   const selectedProgress = selected ? progressFor(selected.id) : null;
-  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); setAccountNotice(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("This screen is for passengers. Sign in with the phone number you use to book."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_passenger_token", result.accessToken); const profile = await api.me(); setUser(profile); } catch (cause) { setError(explainError(cause, "Unable to sign in. Check the phone number and password, then try again.")); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_passenger_token"); api.setToken(undefined); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); setSeatMap(null); setSelectedSeat(null); setBookings([]); setBookingsError(null); setTicketMessage(null); setRefundConfirmId(null); setDraftStars({}); setDraftComment({}); setRateBusyId(null); setPrivacyMessage(null); setEraseOpen(false); setErasePassword(""); setEraseConfirmation(""); setExportBusy(false); setEraseBusy(false); }
+  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); setAccountNotice(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("This screen is for passengers. Sign in with the phone number you use to book."); startSession(api, SESSION_KEY, result); const profile = await api.me(); setUser(profile); } catch (cause) { setError(explainError(cause, "Unable to sign in. Check the phone number and password, then try again.")); } finally { setLoading(false); } }
+  function signOut() { endSession(api, SESSION_KEY); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); setSeatMap(null); setSelectedSeat(null); setBookings([]); setBookingsError(null); setTicketMessage(null); setRefundConfirmId(null); setDraftStars({}); setDraftComment({}); setRateBusyId(null); setPrivacyMessage(null); setEraseOpen(false); setErasePassword(""); setEraseConfirmation(""); setExportBusy(false); setEraseBusy(false); }
   async function useNearestStage() {
     if (!selected) return;
     const located = selected.route.stages.filter(stage => stage.latitude !== null && stage.longitude !== null);
@@ -147,7 +168,8 @@ function App() {
     );
   }
   async function search(event?: React.FormEvent) { event?.preventDefault(); if (!saccoId) { setError("Choose a SACCO first. If the list is empty, ask the office which network you should book on."); return; } setLoading(true); setError(null); setPaymentMessage(null); try { const result = await api.discoveryTrips(saccoId, from, to); setTrips(result); setSelected(current => result.find(trip => trip.id === current?.id) ?? result[0] ?? null); setBooking(null); setCapacity(null); setQuote(null); } catch (cause) { setError(explainError(cause, "The ride search did not go through. Check your connection and try again.")); } finally { setLoading(false); } }
-  function selectTrip(trip: PassengerTripSummary) { if (selected?.id !== trip.id) { setBooking(null); setCapacity(null); setQuote(null); setPaymentMessage(null); } setSelected(trip); }
+  const { page, navigate } = usePageRoute(PASSENGER_PAGES, "search");
+  function selectTrip(trip: PassengerTripSummary) { if (selected?.id !== trip.id) { setBooking(null); setCapacity(null); setQuote(null); setPaymentMessage(null); } setSelected(trip); navigate("seat"); }
   useEffect(() => {
     if (!selected) return;
     let active = true;
@@ -285,16 +307,22 @@ function App() {
       setEraseBusy(false);
     }
   }
-  if (!user) return <main className="auth"><form className="login" onSubmit={login}><span className="logo">M</span><span className="kicker">PASSENGER</span><h1>Sign in</h1><p>Book a seat and keep your ticket here.</p><label><span className="field-label"><Icon name="phone" size={15} /> PHONE</span><input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" placeholder="07xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> PASSWORD</span><div className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></div></label>{error && <b className="error" role="alert">{error}</b>}{accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}<button disabled={loading}>{loading ? "WAIT…" : <><Icon name="arrowRight" size={18} /> SIGN IN</>}</button></form><InstallApp appName="Matatu GO" compact className="auth-install" /></main>;
+  if (!user) return <main className="auth">{restoreState !== "idle" && <div className="restore-banner" role="alert"><Icon name="warn" size={15} /> You are still signed in on this device — Matatu GO just cannot be reached right now.<button type="button" disabled={restoreState === "retrying"} onClick={() => { setRestoreState("retrying"); void restoreProfile(); }}>{restoreState === "retrying" ? "Trying…" : "Try again"}</button></div>}<form className="login" onSubmit={login}><span className="logo">M</span><span className="kicker">PASSENGER</span><h1>Sign in</h1><p>Book a seat and keep your ticket here.</p><label><span className="field-label"><Icon name="phone" size={15} /> PHONE</span><input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" placeholder="07xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> PASSWORD</span><div className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></div></label>{error && <b className="error" role="alert">{error}</b>}{accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}<button disabled={loading}>{loading ? "WAIT…" : <><Icon name="arrowRight" size={18} /> SIGN IN</>}</button></form><InstallApp appName="Matatu GO" compact className="auth-install" /></main>;
   return <div className="passenger-shell">
+    {saccoId.trim() && <AssistantDock saccoId={saccoId.trim()} client={api} subtitle="Matatu GO assistant" suggestions={["Find me a ride to town", "Where is my bus?", "Show my tickets"]} />}
     <div className="passenger-topbar">
-      <a className="passenger-brand" href="#top" aria-label="Matatu OS passenger home"><span>M</span> MATATU <strong>GO</strong></a>
+      <a className="passenger-brand" href="#search" aria-label="Matatu OS passenger home" onClick={() => navigate("search")}><span>M</span> MATATU <strong>GO</strong></a>
       <div className="passenger-topbar-actions">
         <span className="network-badge"><span aria-hidden="true">●</span> {networks.find(network => network.id === saccoId)?.name ?? "Choose a network"}</span>
         <button className="signout" onClick={signOut} aria-label="Sign out"><Icon name="exit" size={16} /> <span>Sign out</span></button>
       </div>
     </div>
+    <nav className="page-tabs" aria-label="App pages">
+      {PASSENGER_NAV.map(item => <a key={item.id} href={`#${item.id}`} aria-current={page === item.id ? "page" : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={16} /> {item.label}</a>)}
+    </nav>
     <main className="app" id="top">
+      <Pages active={page}>
+      <div id="search">
       <section className="passenger-hero" aria-labelledby="passenger-title">
         <span className="hero-eyebrow">MATATU · WHERE TO?</span>
         <h1 id="passenger-title">Where are you going?</h1>
@@ -308,9 +336,9 @@ function App() {
       </section>
       <nav className="passenger-quick-actions" aria-label="Journey shortcuts">
         <a className="quick-action-card" href="#search-form"><span className="quick-action-icon" aria-hidden="true"><Icon name="search" size={24} /></span><strong>Find a seat</strong><small>Pick up here, drop there</small></a>
-        <a className="quick-action-card" href="#available-rides"><span className="quick-action-icon" aria-hidden="true"><Icon name="bus" size={24} /></span><strong>Buses now</strong><small>See buses on the road</small></a>
-        <a className="quick-action-card" href="#booking-details"><span className="quick-action-icon" aria-hidden="true"><Icon name="ticket" size={24} /></span><strong>Seat & fare</strong><small>Choose a seat and pay</small></a>
-        <a className="quick-action-card" href="#support"><span className="quick-action-icon" aria-hidden="true"><Icon name="help" size={24} /></span><strong>Help</strong><small>Booking questions</small></a>
+        <a className="quick-action-card" href="#map"><span className="quick-action-icon" aria-hidden="true"><Icon name="bus" size={24} /></span><strong>Buses now</strong><small>See buses on the road</small></a>
+        <a className="quick-action-card" href="#seat" onClick={() => navigate("seat")}><span className="quick-action-icon" aria-hidden="true"><Icon name="ticket" size={24} /></span><strong>Seat &amp; fare</strong><small>Choose a seat and pay</small></a>
+        <a className="quick-action-card" href="#help"><span className="quick-action-icon" aria-hidden="true"><Icon name="help" size={24} /></span><strong>Help</strong><small>Booking questions</small></a>
       </nav>
       {error && <div className="error-box" role="alert">{error}</div>}
       <section className="results" aria-label="Journey search results">
@@ -318,6 +346,11 @@ function App() {
           <div className="list-head"><div><span className="kicker"><Icon name="bus" size={15} /> RIDES</span><h2>{trips.length ? `${trips.length} ride${trips.length === 1 ? "" : "s"} today` : "No rides yet"}</h2></div><span className="fresh"><span aria-hidden="true">●</span> Updated now</span></div>
           {trips.length ? trips.map(trip => { const progress = progressFor(trip.id); return <button className={`ride ${selected?.id === trip.id ? "chosen" : ""}`} onClick={() => selectTrip(trip)} key={trip.id}><span className="ride-time">{new Date(trip.scheduledAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}</span><span><strong>{trip.route.name}</strong><small>{trip.vehicle.plateNumber} · {trip.vehicle.vehicleClass ? trip.vehicle.vehicleClass.replace("_", " ") : "Matatu"}{trip.vehicle.modelName ? ` (${trip.vehicle.modelName})` : ""} · {trip.driver.user.displayName}</small>{progress && <RideProgress progress={progress} />}</span><span className={`ride-state ${trip.status.toLowerCase()}`}>{trip.status === "IN_TRANSIT" ? "On route" : trip.status === "BOARDING" ? "Boarding" : "Scheduled"}</span></button>; }) : <div className="empty">Search for a pickup and destination to see approved rides.</div>}
         </div>
+      </section>
+      </div>
+      <div id="seat">
+      <h2 className="page-title">Seat &amp; pay</h2>
+      <section className="results" aria-label="Seat, fare and payment">
         <aside className="booking" id="booking-details">
           <span className="kicker"><Icon name="ticket" size={15} /> YOUR RIDE</span>
           {selected ? <>
@@ -352,7 +385,8 @@ function App() {
           </> : <div className="empty">Choose a ride to see seats, fare and booking options.</div>}
         </aside>
       </section>
-      <section className="passenger-tickets" aria-labelledby="tickets-title">
+      </div>
+      <section id="tickets" className="passenger-tickets" aria-labelledby="tickets-title">
         <div className="list-head">
           <div><span className="kicker"><Icon name="ticket" size={15} /> MY TICKETS</span><h2 id="tickets-title">{bookings.length ? `${bookings.length} ticket${bookings.length === 1 ? "" : "s"}` : "No tickets yet"}</h2></div>
           <button type="button" className="refresh-tickets" onClick={() => setTicketsVersion(value => value + 1)} disabled={bookingsLoading}>{bookingsLoading ? "Checking…" : <><Icon name="refresh" size={16} /> Check again</>}</button>
@@ -378,7 +412,7 @@ function App() {
               <span className="kicker"><Icon name="bus" size={15} /> YOUR BUS · LIVE</span>
               <strong>{bus.vehicle.plateNumber} · {bus.status === "IN_TRANSIT" ? "On the way" : bus.status === "BOARDING" ? "Boarding now" : "Scheduled"}</strong>
               <small>{pickupEta && pickupEta.etaMinutes !== null ? `Reaches ${pickupEta.name} in about ${pickupEta.etaMinutes} min${pickupEta.etaAt ? ` · ${new Date(pickupEta.etaAt).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}` : ""}` : pickupPassed && pickupStage ? `Your bus has already passed ${pickupStage.name}. Ask the SACCO about the next departure.` : bus.isFresh ? "Waiting for the driver's next GPS update." : "Live tracking starts when the driver begins the trip."}</small>
-              <button type="button" onClick={() => { setFocusedTripId(bus.tripId); document.querySelector(".passenger-map-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }); }}><Icon name="map" size={16} /> SHOW ON MAP</button>
+              <button type="button" onClick={() => { setFocusedTripId(bus.tripId); navigate("map"); }}><Icon name="map" size={16} /> SHOW ON MAP</button>
             </div>}
             <p>{seatNumbers.length ? `Seat${seatNumbers.length === 1 ? "" : "s"} ${seatNumbers.join(", ")}` : `${item.seats} seat${item.seats === 1 ? "" : "s"}`} · {money(item.fareAmountMinor, item.currency)}</p>
             {openRefund && <p className="ticket-note">Refund {openRefund.status === "REQUESTED" ? "being checked" : "approved"} · {money(openRefund.amountMinor, openRefund.currency)}</p>}
@@ -404,6 +438,7 @@ function App() {
           </article>;
         })}</div> : <div className="empty">Your tickets show here after you hold a seat.</div>}
       </section>
+      <div id="map">
       {saccoId.trim() && <section className="passenger-map-panel">
         {focusedTripId && <div className="map-focus" role="status"><span>Showing your bus only</span><button type="button" onClick={() => setFocusedTripId(null)}>Show all buses</button></div>}
         <Suspense fallback={<p role="status">Loading map…</p>}>
@@ -412,7 +447,7 @@ function App() {
             items={mapItems}
             saccoId={saccoId.trim()}
             apiBaseUrl={apiBaseUrl}
-            token={sessionStorage.getItem("matatu_passenger_token") ?? ""}
+            token={sessionToken(SESSION_KEY) ?? ""}
             emptyMessage={focusedTripId ? "Your bus has no live position yet. It appears when the driver starts the trip." : "No bus is on the road right now. Check again in a few minutes."}
             tileUrl={import.meta.env.VITE_MAP_TILE_URL}
             tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
@@ -421,6 +456,8 @@ function App() {
         {trackingError && <p className="error-box" role="alert">The live map could not refresh: {trackingError}. Last seen positions stay on screen.</p>}
       </section>}
       <p className="disclaimer">Seats and fares come from the SACCO’s latest records, not from GPS alone.</p>
+      </div>
+      <div id="help">
       <section className="privacy-panel" id="privacy" aria-labelledby="privacy-title">
         <div className="privacy-heading"><span className="kicker"><Icon name="shield" size={15} /> YOUR DATA</span><h2 id="privacy-title">Your data, your choice</h2></div>
         <p className="privacy-intro">Download what this app knows about you, or delete your account. Payment and travel records stay with the SACCO because the law requires it. Your name, phone number and comments are removed.</p>
@@ -452,6 +489,8 @@ function App() {
           <details><summary>Why is my bus not on the map?</summary><p>The map plots only buses that are in transit and have reported GPS within the last 90 seconds. A scheduled or boarding bus appears once its driver starts the trip and shares location; a seat hold is not a trip yet. Use <strong>Show my bus on map</strong> on your ticket to focus it, and treat a stale position as out of date rather than an ETA.</p></details>
         </div>
       </section>
+      </div>
+      </Pages>
     </main>
   </div>;
 }

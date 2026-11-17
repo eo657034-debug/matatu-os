@@ -53,6 +53,10 @@ api.example.com {
 		format json
 	}
 
+	# Metrics are scraped from 127.0.0.1:8080 by Prometheus on this host and are
+	# never reachable from the internet, token or not.
+	respond /api/v1/metrics* 404
+
 	reverse_proxy 127.0.0.1:8080 {
 		# Caddy appends X-Forwarded-For itself; make the client address and
 		# scheme explicit for Express when TRUST_PROXY=true.

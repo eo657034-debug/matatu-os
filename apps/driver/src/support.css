@@ -1879,3 +1879,19 @@
 .driver-shell .support-panel .support-install {
   margin-bottom: 14px;
 }
+
+/* Hash pages: one screen at a time, the topbar and tiles stay put. */
+.driver-dashboard .page-hidden.page-hidden { display: none; }
+
+.driver-layout:has(.driver-primary:empty),
+.driver-layout:has(.driver-primary > .page-hidden:only-child),
+.driver-layout:has(.driver-sidebar:empty) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.action-tile[aria-current="page"] {
+  border-color: #123c36;
+  background: linear-gradient(145deg, #17463f, #0e2b26);
+  color: #fff;
+  box-shadow: 0 3px 0 #0a211d, 0 10px 18px #123c3620;
+}
