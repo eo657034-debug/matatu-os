@@ -90,6 +90,13 @@ run corepack pnpm install --frozen-lockfile
 say "Generating the Prisma client"
 run corepack pnpm db:generate
 
+# The apps and the API import these packages through their dist entry points,
+# so a fresh checkout must compile them before any bundle or API build.
+say "Building shared workspace packages"
+run corepack pnpm --filter @matatu/shared-types build
+run corepack pnpm --filter @matatu/api-client build
+run corepack pnpm --filter @matatu/maps build
+
 say "Building the four web bundles (API URL: $API_URL)"
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] VITE_API_URL=%s corepack pnpm release:build\n' "$API_URL"
