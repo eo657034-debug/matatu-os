@@ -2,10 +2,13 @@
 
 ## Status
 
-Repository and infrastructure discovery is complete. This document records the
-current state before application or deployment configuration changes. No Render
-service, database, deployment, migration, or cutover was performed during
-discovery.
+Repository and infrastructure discovery is complete. The free Render preview
+now has four Static Sites, one API Web Service, and one private PostgreSQL
+database. The API deploy at `ba096f9` is live and its `/api/v1/health/ready`
+probe succeeds. The database schema has not been initialized: runtime logs
+show that application requests expect the missing `RateLimitBucket` table.
+No local records were transferred, no Prisma migrations were applied, and no
+production cutover occurred.
 
 ## Existing application topology
 
@@ -84,26 +87,29 @@ The 18 database-only migration identifiers are:
 ```
 
 This is unresolved migration-history divergence, not permission to repair the
-ledger, reset either database, or run `prisma migrate deploy`. Compare the
-actual schema and recover/review the missing migration definitions before
-creating the target schema or transferring data. Take and verify a source
-backup before any eventual data migration.
+ledger, reset either database, or run `prisma migrate deploy`. The new Render
+database is separate and currently has no application schema; it has not been
+initialized because the migration set still needs review against the
+authoritative source. Recover/review missing migration definitions and compare
+the actual schema before initializing the target or transferring data. Take
+and verify a source backup before any eventual data migration.
 
 ## Render and Git discovery
 
-- Render CLI authentication is available for one workspace. Its inventory
-  contains no Matatu-named service and no Matatu-named managed database. No
-  Render resource was created or changed.
-- The previous paid Blueprint validation returned `need_payment_info` for the
-  API, worker, and PostgreSQL resources; no service was provisioned. The
-  Blueprint is now being changed to free-only preview resources. The source
-  checkout also has no configured Git remote or upstream branch, and local
-  project metadata plus the authenticated account's repository listing did not
-  identify a Matatu GitHub repository.
-  A Git-backed deployment cannot be linked safely until the canonical
-  repository and production branch are established.
-- No production secrets, database URLs, or provider credentials were read into
-  this map or changed.
+- The canonical public repository is `eo657034-debug/matatu-os`, and the
+  `main` branch is connected to the Render Blueprint. The API build fix is
+  published as commit `ba096f9`.
+- Render Blueprint `matatu-os-free-preview` provisions four free static
+  previews, the free `matatu-os-api` service, and private free
+  `matatu-os-postgres` in Frankfurt. The database is available with external
+  inbound traffic blocked and expires January 6, 2027.
+- The API build now compiles `@matatu/shared-types` before the backend. Its
+  readiness endpoint confirms API and database connectivity, but this does
+  not confirm that the Prisma schema is present or that application routes
+  work.
+- A valid 32-byte `FIELD_ENCRYPTION_KEY` is stored only in the Render-managed
+  environment group. No secret value is recorded here. Payouts remain
+  disabled, no Daraja credentials are configured, and no payment was made.
 
 ## Free Render preview topology and limits
 
@@ -130,15 +136,18 @@ hosting plan before production use. The separate worker entry point remains
 available for a future paid deployment; it is not included in the free
 Blueprint.
 
-The Blueprint deliberately has no automatic migration command yet. Add a
-reviewed pre-deploy migration only after the missing migration definitions,
-duplicate ledger rows, and actual schema have been reconciled. A deploy from
-the current unresolved history is not safe.
+The Blueprint deliberately has no automatic migration command. The API is
+running against the new database, but application routes that require tables
+cannot be treated as operational until the migration history is reconciled
+and a reviewed schema initialization is completed. Render's pre-deploy
+commands are unavailable on the free web-service plan, so migration execution
+also needs a reviewed, free-tier-compatible procedure. Do not initialize the
+database from the current unresolved history or claim application readiness.
 
 ## Deployment and acceptance gates
 
-1. Identify the canonical GitHub repository and production branch; do not
-   deploy an unreviewed worktree snapshot or push unrelated dirty files.
+1. Keep the connected `main` branch and published changes limited to reviewed
+   deployment files; do not push unrelated dirty worktree files.
 2. Reconcile the 18 missing and two repository-only migration definitions,
    duplicate ledger row(s), and actual schema drift without resetting data.
 3. Back up the source database, classify the test-like SACCO, then perform a
