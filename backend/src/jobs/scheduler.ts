@@ -1,4 +1,4 @@
-import { startHoldExpirationWorker, stopHoldExpirationWorker } from "../modules/bookings/expirationWorker.js";
+import { stopHoldExpirationWorker } from "../modules/bookings/expirationWorker.js";
 import { cancelStaleSubscriptionOrders, expireLapsedSubscriptions } from "../modules/billing/expiry.js";
 import { captureAllFleetPeaks } from "../modules/billing/fleetPeak.js";
 import { jobsLastSuccessTimestamp, jobsRunsTotal } from "../observability/metrics.js";
@@ -170,7 +170,6 @@ export function stopMaintenanceWorker() {
 
 /** Starts every in-process worker the API needs: holds, SMS delivery, sweeps, retention. */
 export function startBackgroundJobs() {
-  startHoldExpirationWorker();
   startOutboxWorker();
   startSettlementSweepWorker();
   startMaintenanceWorker();

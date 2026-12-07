@@ -61,23 +61,40 @@ export function sessionRejected(error: unknown): boolean {
   return status === 401 || status === 403;
 }
 
-function bindRefresher(api: MatatuApiClient, storageKey: string) {
+function withRefreshLock<T>(storageKey: string, run: () => Promise<T>): Promise<T> {
+  if (typeof navigator === "undefined" || !navigator.locks) return run();
+  return new Promise<T>((resolve, reject) => {
+    navigator.locks.request(`matatu-os-refresh:${storageKey}`, { mode: "exclusive" }, () => run().then(resolve, reject)).catch(reject);
+  });
+}
+
+function bindRefresher(api: MatatuApiClient, storageKey: string, currentRefreshToken?: string) {
   let inflight: Promise<boolean> | null = null;
+  let knownRefreshToken = currentRefreshToken;
   api.setRefresher(() => {
     if (!inflight) {
-      inflight = (async () => {
+      inflight = withRefreshLock(storageKey, async () => {
         const stored = read(storageKey);
         if (!stored) return false;
+        if (knownRefreshToken && stored.refreshToken !== knownRefreshToken) {
+          knownRefreshToken = stored.refreshToken;
+          api.setToken(stored.accessToken);
+          return true;
+        }
         try {
           const renewed = await api.refresh(stored.refreshToken);
           write(storageKey, { ...stored, ...renewed });
+          knownRefreshToken = renewed.refreshToken;
           api.setToken(renewed.accessToken);
           return true;
-        } catch {
-          endSession(api, storageKey);
+        } catch (error) {
+          if (sessionRejected(error)) {
+            endSession(api, storageKey);
+            knownRefreshToken = undefined;
+          }
           return false;
         }
-      })().finally(() => { inflight = null; });
+      }).finally(() => { inflight = null; });
     }
     return inflight;
   });
@@ -85,7 +102,7 @@ function bindRefresher(api: MatatuApiClient, storageKey: string) {
 
 /** Stores a fresh sign-in and keeps the client's bearer token in step. */
 export function startSession(api: MatatuApiClient, storageKey: string, result: SessionResult) {
-  bindRefresher(api, storageKey);
+  bindRefresher(api, storageKey, result.refreshToken);
   write(storageKey, {
     accessToken: result.accessToken,
     refreshToken: result.refreshToken,
@@ -97,8 +114,8 @@ export function startSession(api: MatatuApiClient, storageKey: string, result: S
 
 /** Restores a previous sign-in; the first request renews it if it has aged out. */
 export function resumeSession(api: MatatuApiClient, storageKey: string): StoredSession | null {
-  bindRefresher(api, storageKey);
   const stored = read(storageKey);
+  bindRefresher(api, storageKey, stored?.refreshToken);
   if (!stored) return null;
   api.setToken(stored.accessToken);
   return stored;

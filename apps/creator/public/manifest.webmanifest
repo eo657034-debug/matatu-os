@@ -1,12 +1,12 @@
 {
-  "id": "/",
+  "id": "/creator/",
   "name": "Matatu OS Creator Console",
   "short_name": "Creator",
   "description": "Oversee every SACCO on the Matatu OS network.",
   "lang": "en-KE",
   "dir": "ltr",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "/creator/",
+  "scope": "/creator/",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
@@ -15,8 +15,8 @@
   "categories": ["business", "productivity"],
   "prefer_related_applications": false,
   "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/creator/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/creator/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/creator/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

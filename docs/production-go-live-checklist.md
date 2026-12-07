@@ -68,3 +68,5 @@ Only proceed to live traffic when all of the following are true:
 - the app builds and the API starts cleanly
 
 This checklist reflects the current repository hardening rules and is the operational next step before real-world deployment.
+
+For the Admin request, Creator approval, activation, sign-in and password-recovery workflow, see [SACCO Admin access and recovery](admin-access.md).

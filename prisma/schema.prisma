@@ -156,10 +156,12 @@ model User {
   mfaRecoveryCodes                  MfaRecoveryCode[]
   stepUpGrants                      StepUpGrant[]
   staffInvites                      StaffInvite[]
+  adminAccessRequests               AdminAccessRequest[]
   vehicleChecks                     VehicleCheck[]
   vehicleServices                   VehicleServiceRecord[]
   assistantMessages                 AssistantMessage[]
   assistantActions                  AssistantAction[]
+  passwordResetTokens               PasswordResetToken[]
   vehicleBillingAssignmentsProposed VehicleBillingAssignment[]   @relation("VehicleBillingAssignmentProposer")
   vehicleSubscriptionPayments       VehicleSubscriptionPayment[] @relation("VehicleSubscriptionPaymentPayer")
 }
@@ -218,6 +220,48 @@ model Session {
   @@index([prevTokenHash])
 }
 
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt, expiresAt])
+}
+
+model AdminAccessRequest {
+  id                  String                   @id @default(cuid())
+  userId              String?
+  applicantName       String
+  phoneEnc            String
+  phoneHash           String
+  applicantEmailEnc   String?
+  saccoName           String
+  saccoRegistration   String
+  status              AdminAccessRequestStatus @default(PENDING)
+  statusTokenHash     String                   @unique
+  saccoId             String?
+  activationInviteId  String?                  @unique
+  inviteExpiresAt     DateTime?
+  invitationChannel   AdminAccessInvitationChannel?
+  invitationClaimedAt DateTime?
+  reviewMessage       String?
+  reviewedById        String?
+  reviewedAt          DateTime?
+  activatedAt         DateTime?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  user                User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  sacco               Sacco?                   @relation(fields: [saccoId], references: [id], onDelete: SetNull)
+  activationInvite    StaffInvite?             @relation("AdminAccessActivation", fields: [activationInviteId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([phoneHash, createdAt])
+}
+
 model Sacco {
   id                          String                       @id @default(cuid())
   name                        String
@@ -235,6 +279,7 @@ model Sacco {
   payouts                     Payout[]
   driverRatings               DriverRating[]
   staffInvites                StaffInvite[]
+  adminAccessRequests         AdminAccessRequest[]
   mpesaAccount                SaccoMpesaAccount?
   vehicleChecks               VehicleCheck[]
   vehicleServices             VehicleServiceRecord[]
@@ -504,6 +549,7 @@ model StaffInvite {
 
   sacco     Sacco @relation(fields: [saccoId], references: [id], onDelete: Cascade)
   invitedBy User? @relation(fields: [invitedById], references: [id], onDelete: SetNull)
+  adminAccessRequest AdminAccessRequest? @relation("AdminAccessActivation")
 
   @@index([saccoId, acceptedAt, revokedAt])
   @@index([phoneHash])
@@ -804,6 +850,19 @@ enum IncidentSeverity {
   MEDIUM
   HIGH
   CRITICAL
+}
+
+enum AdminAccessRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  ACTIVATED
+}
+
+enum AdminAccessInvitationChannel {
+  EMAIL
+  SMS
+  CREATOR
 }
 
 enum IncidentStatus {

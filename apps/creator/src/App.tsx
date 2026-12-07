@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionRejected, sessionToken, startSession } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { CreateSaccoResult, FleetRadarItem, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, PaymentsReadiness, PlatformOverview, RatingsResponse, RouteSummary, SaccoOperationsSummary, SaccoPlan, SaccoSummary, SubscriptionSummary, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
+import type { AdminAccessRequestSummary, FleetRadarItem, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, PaymentsReadiness, PlatformOverview, RatingsResponse, RouteSummary, SaccoOperationsSummary, SaccoSummary, SubscriptionSummary, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
 import { AssistantDock, Icon, InstallApp, PageFrame, Pages, usePageRoute } from "@matatu/ui";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
@@ -64,11 +64,15 @@ function App() {
   const [stepUpCode, setStepUpCode] = useState("");
   const [stepUpBusy, setStepUpBusy] = useState(false);
   const [stepUpError, setStepUpError] = useState<string | null>(null);
-  const [saccoDraft, setSaccoDraft] = useState({ name: "", registration: "", plan: "BASIC" as SaccoPlan, adminName: "", adminPhone: "" });
-  const [provisionBusy, setProvisionBusy] = useState(false);
-  const [provisionError, setProvisionError] = useState<string | null>(null);
-  const [provisionResult, setProvisionResult] = useState<CreateSaccoResult | null>(null);
-  const [inviteCopied, setInviteCopied] = useState(false);
+  const [adminAccessRequests, setAdminAccessRequests] = useState<AdminAccessRequestSummary[]>([]);
+  const [adminAccessLoading, setAdminAccessLoading] = useState(false);
+  const [adminAccessError, setAdminAccessError] = useState<string | null>(null);
+  const [adminAccessNotice, setAdminAccessNotice] = useState<string | null>(null);
+  const [adminAccessBusyId, setAdminAccessBusyId] = useState<string | null>(null);
+  const [adminAccessInvitations, setAdminAccessInvitations] = useState<Record<string, { code: string; expiresAt: string }>>({});
+  const [adminAccessCopiedId, setAdminAccessCopiedId] = useState<string | null>(null);
+  const [adminRecoveryLinks, setAdminRecoveryLinks] = useState<Record<string, { url: string; expiresAt: string }>>({});
+  const [adminRecoveryCopiedId, setAdminRecoveryCopiedId] = useState<string | null>(null);
   const [grantSaccoId, setGrantSaccoId] = useState("");
   const [grantNote, setGrantNote] = useState("");
   const [grantBusy, setGrantBusy] = useState(false);
@@ -77,6 +81,7 @@ function App() {
   const [restoreState, setRestoreState] = useState<"idle" | "retrying" | "offline">("idle");
 
   const isCreator = useMemo(() => user?.role === "CREATOR", [user]);
+  const adminAccessLocked = adminAccessBusyId !== null || stepUp?.scope === "staff.manage";
 
   useEffect(() => {
     if (!grantSaccoId && overview?.saccos.length) setGrantSaccoId(overview.saccos[0]?.id ?? "");
@@ -106,8 +111,140 @@ function App() {
       setRestoreState("offline");
     }
   }
+  async function refreshAdminAccessRequests() {
+    setAdminAccessLoading(true); setAdminAccessError(null);
+    try { setAdminAccessRequests(await api.adminAccessRequests()); }
+    catch { setAdminAccessError("Unable to load Admin access requests. Check your connection and try again."); }
+    finally { setAdminAccessLoading(false); }
+  }
+  async function reviewAdminAccessRequest(request: AdminAccessRequestSummary, decision: "approve" | "reject") {
+    if (!isCreator || adminAccessLocked) return;
+    setAdminAccessError(null); setAdminAccessNotice(null);
+    setAdminAccessInvitations(current => { const next = { ...current }; delete next[request.id]; return next; });
+    const run = async () => {
+      setAdminAccessBusyId(request.id);
+      try {
+        const result = await api.reviewAdminAccessRequest(request.id, decision);
+        if (result.status === "APPROVED") {
+          setAdminAccessInvitations(current => ({ ...current, [request.id]: { code: result.activationCode, expiresAt: result.inviteExpiresAt } }));
+          setAdminAccessNotice(`Request approved. Copy the one-time activation code below and share it privately with ${request.name}.`);
+        } else {
+          setAdminAccessNotice("Request rejected. The applicant can check the decision using their request code.");
+        }
+        await refreshAdminAccessRequests();
+      } catch (cause) {
+        if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+          handleStepUpRequired(cause, "staff.manage", run);
+        } else {
+          setAdminAccessError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to update this request. Refresh the list and try again.");
+        }
+      } finally {
+        setAdminAccessBusyId(null);
+      }
+    };
+    await run();
+  }
+  async function reissueAdminInvitation(request: AdminAccessRequestSummary) {
+    if (!isCreator || adminAccessLocked) return;
+    setAdminAccessError(null); setAdminAccessNotice(null);
+    setAdminAccessInvitations(current => { const next = { ...current }; delete next[request.id]; return next; });
+    const run = async () => {
+      setAdminAccessBusyId(request.id);
+      try {
+        const result = await api.reissueAdminInvitation(request.id);
+        setAdminAccessInvitations(current => ({ ...current, [request.id]: { code: result.activationCode, expiresAt: result.inviteExpiresAt } }));
+        setAdminAccessNotice(`A new one-time activation code is ready for ${request.name}. The previous code no longer works.`);
+        await refreshAdminAccessRequests();
+      } catch (cause) {
+        if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+          handleStepUpRequired(cause, "staff.manage", run);
+        } else {
+          setAdminAccessError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to reissue the activation code. Refresh the list and try again.");
+        }
+      } finally {
+        setAdminAccessBusyId(null);
+      }
+    };
+    await run();
+  }
+  async function revokeAdminInvitation(request: AdminAccessRequestSummary) {
+    if (!isCreator || adminAccessLocked) return;
+    setAdminAccessError(null); setAdminAccessNotice(null);
+    const run = async () => {
+      setAdminAccessBusyId(request.id);
+      try {
+        await api.revokeAdminInvitation(request.id);
+        setAdminAccessInvitations(current => { const next = { ...current }; delete next[request.id]; return next; });
+        setAdminAccessNotice(`The activation code for ${request.name} has been revoked. It can no longer be used.`);
+        await refreshAdminAccessRequests();
+      } catch (cause) {
+        if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+          handleStepUpRequired(cause, "staff.manage", run);
+        } else {
+          setAdminAccessError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to revoke this activation code. Refresh the list and try again.");
+        }
+      } finally {
+        setAdminAccessBusyId(null);
+      }
+    };
+    await run();
+  }
+  async function issueAdminRecoveryLink(request: AdminAccessRequestSummary) {
+    if (!isCreator || adminAccessLocked) return;
+    setAdminAccessError(null); setAdminAccessNotice(null);
+    setAdminRecoveryLinks(current => { const next = { ...current }; delete next[request.id]; return next; });
+    const run = async () => {
+      setAdminAccessBusyId(request.id);
+      try {
+        const result = await api.issueAdminPasswordResetLink(request.id);
+        setAdminRecoveryLinks(current => ({ ...current, [request.id]: { url: result.resetUrl, expiresAt: result.expiresAt } }));
+        setAdminAccessNotice(`A private recovery link is ready for ${request.name}. It expires in 30 minutes; share it only with this Admin.`);
+      } catch (cause) {
+        if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
+          handleStepUpRequired(cause, "staff.manage", run);
+        } else {
+          setAdminAccessError("Unable to create a recovery link. Confirm the Admin is active, then try again.");
+        }
+      } finally { setAdminAccessBusyId(null); }
+    };
+    await run();
+  }
+  async function copyAdminInvitation(requestId: string) {
+    const invitation = adminAccessInvitations[requestId];
+    if (!invitation) return;
+    try {
+      await navigator.clipboard.writeText(invitation.code);
+      setAdminAccessCopiedId(requestId);
+      setAdminAccessNotice("Activation code copied. Share it only with the approved Admin through a private channel.");
+    } catch {
+      setAdminAccessCopiedId(null);
+      setAdminAccessNotice("Copy was unavailable. Select the activation code above and copy it privately.");
+    }
+  }
   useEffect(() => { if (user && saccoId) void loadSacco(saccoId); }, [user]);
   useEffect(() => { if (user) void refreshOverview(); }, [user]);
+  useEffect(() => {
+    if (!isCreator) return;
+    let active = true;
+    let refreshing = false;
+    const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      setAdminAccessLoading(true);
+      try {
+        const requests = await api.adminAccessRequests();
+        if (active) { setAdminAccessRequests(requests); setAdminAccessError(null); }
+      } catch {
+        if (active) setAdminAccessError("Unable to load Admin access requests. Check your connection and try again.");
+      } finally {
+        refreshing = false;
+        if (active) setAdminAccessLoading(false);
+      }
+    };
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 30_000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [isCreator]);
   useEffect(() => { if (user) void refreshPaymentsIntegration(); }, [user]);
   useEffect(() => { if (user) void refreshMfaStatus(); }, [user]);
   useEffect(() => {
@@ -290,11 +427,6 @@ function App() {
     }
   }
 
-  async function sendProvision(event: React.FormEvent) {
-    event.preventDefault();
-    await provisionSacco();
-  }
-
   async function grantPremium(event: React.FormEvent) {
     event.preventDefault();
     const target = grantSaccoId.trim();
@@ -315,36 +447,6 @@ function App() {
       setGrantError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to grant Premium");
     } finally {
       setGrantBusy(false);
-    }
-  }
-
-  async function provisionSacco() {
-    setProvisionBusy(true); setProvisionError(null);
-    try {
-      const result = await api.createSacco({
-        name: saccoDraft.name.trim(),
-        registration: saccoDraft.registration.trim(),
-        plan: saccoDraft.plan,
-        admin: { phone: saccoDraft.adminPhone.trim(), displayName: saccoDraft.adminName.trim() }
-      });
-      setProvisionResult(result);
-      setInviteCopied(false);
-      setSaccoDraft({ name: "", registration: "", plan: "BASIC", adminName: "", adminPhone: "" });
-      await refreshOverview();
-    } catch (cause) {
-      handleStepUpRequired(cause, "platform.provision", provisionSacco);
-      setProvisionError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to create the SACCO");
-    } finally {
-      setProvisionBusy(false);
-    }
-  }
-
-  async function copyInviteCode(code: string) {    try {
-      await navigator.clipboard.writeText(code);
-      setInviteCopied(true);
-      window.setTimeout(() => setInviteCopied(false), 2500);
-    } catch {
-      setInviteCopied(false);
     }
   }
 
@@ -375,7 +477,7 @@ function App() {
 
   function signOut() {
     endSession(api, SESSION_KEY);
-    setUser(null); setSacco(null); setVehicles([]); setRoutes([]); setTrips([]); setSaccoStats(null); setFleetRadar([]); setMapError(null); setRatings(null); setOverview(null); setOverviewError(null); setPaymentsReadiness(null); setPaymentsStatus("idle"); setPaymentsError(null); setMpesaProbe(null); setProbeError(null); setProbing(false); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setProvisionBusy(false); setProvisionError(null); setProvisionResult(null); setInviteCopied(false);
+    setUser(null); setSacco(null); setVehicles([]); setRoutes([]); setTrips([]); setSaccoStats(null); setFleetRadar([]); setMapError(null); setRatings(null); setOverview(null); setOverviewError(null); setPaymentsReadiness(null); setPaymentsStatus("idle"); setPaymentsError(null); setMpesaProbe(null); setProbeError(null); setProbing(false); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null);
   }
 
   if (!user) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">M</div><p className="eyebrow"><Icon name="shield" size={15} /> MATATU OS · CREATOR</p><h1>Run every SACCO from one place.</h1><p className="muted">Sign in to see businesses, buses, trips and payments.</p>{restoreState !== "idle" && <div className="restore-banner" role="alert"><Icon name="warn" size={15} /> You are still signed in on this device — Matatu OS just cannot be reached right now.<button type="button" disabled={restoreState === "retrying"} onClick={() => void retryRestore()}>{restoreState === "retrying" ? "Trying…" : "Try again"}</button></div>}<form onSubmit={login}><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <p className="error" role="alert"><Icon name="warn" size={15} /> {error}</p>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form><small className={`status ${apiStatus}`}><Icon name={apiStatus === "online" ? "check" : "warn"} size={14} /> Server {apiStatus}</small></section><InstallApp appName="Matatu OS Creator" compact className="auth-install" /></main>;
@@ -457,26 +559,66 @@ function App() {
           </div>
           <p className="muted portfolio-foot">Aggregated {new Date(overview.generatedAt).toLocaleString("en-KE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} from live records · opening a business loads its workspace on the This business page. Creator oversight spans every business regardless of plan.</p>
         </>}
-        {!overview && !overviewLoading && !overviewError && <div className="empty">No businesses yet. Create the first SACCO below.</div>}
+        {!overview && !overviewLoading && !overviewError && <div className="empty">No businesses yet. A prospective Admin can register a SACCO from the SACCO Admin app; review the application here.</div>}
         {overviewLoading && !overview && <p role="status" className="muted">Loading businesses…</p>}
         <div className="provision-panel">
-          <div className="panel-head"><div><p className="eyebrow"><Icon name="plus" size={15} /> NEW BUSINESS</p><h2>Create a SACCO</h2></div><span className="tag">Creator only</span></div>
-          <p className="muted">Creates the business and a one-time invite for its first administrator. The administrator activates that invite on the SACCO Admin sign-in screen, then invites dispatchers, conductors and drivers.</p>
-          <form className="provision-form" onSubmit={sendProvision}>
-            <label><span className="field-label"><Icon name="building" size={15} /> SACCO name</span><input required minLength={2} value={saccoDraft.name} onChange={event => setSaccoDraft({ ...saccoDraft, name: event.target.value })} placeholder="e.g. Embassava SACCO" /></label>
-            <label><span className="field-label"><Icon name="file" size={15} /> Registration</span><input required minLength={2} value={saccoDraft.registration} onChange={event => setSaccoDraft({ ...saccoDraft, registration: event.target.value.toUpperCase() })} placeholder="e.g. CS/12345" /></label>
-            <label><span className="field-label"><Icon name="chart" size={15} /> Plan</span><select value={saccoDraft.plan} onChange={event => setSaccoDraft({ ...saccoDraft, plan: event.target.value as SaccoPlan })}><option value="BASIC">Basic</option><option value="PREMIUM">Premium</option></select></label>
-            <label><span className="field-label"><Icon name="person" size={15} /> Administrator name</span><input required minLength={2} value={saccoDraft.adminName} onChange={event => setSaccoDraft({ ...saccoDraft, adminName: event.target.value })} placeholder="Full name" /></label>
-            <label><span className="field-label"><Icon name="phone" size={15} /> Administrator phone</span><input required value={saccoDraft.adminPhone} onChange={event => setSaccoDraft({ ...saccoDraft, adminPhone: event.target.value })} placeholder="07xx xxx xxx" /></label>
-            <button type="submit" disabled={provisionBusy}><Icon name="plus" size={16} /> {provisionBusy ? "Creating…" : "Create and invite admin"}</button>
-          </form>
-          {provisionError && <p className="error" role="alert">{provisionError}</p>}
-          {provisionResult && <div className="issued-invite">
-            <strong>{provisionResult.sacco.name} created · {provisionResult.sacco.registration} · {provisionResult.sacco.plan}</strong>
-            <p>Share this one-time invite with {provisionResult.invite.displayName} ({provisionResult.invite.phoneMasked}). It expires {new Date(provisionResult.invite.expiresAt).toLocaleString("en-KE")}.</p>
-            <code className="invite-code">{provisionResult.invite.token}</code>
-            <div className="inline-actions"><button type="button" className="primary" onClick={() => void copyInviteCode(provisionResult.invite.token)}>{inviteCopied ? "Copied" : "Copy code"}</button><small>{provisionResult.invite.smsQueued ? "Also queued for SMS." : "SMS is not configured — share the code directly."}</small></div>
+          <div className="panel-head">
+            <div><p className="eyebrow"><Icon name="users" size={15} /> ACCESS</p><h2>Admin access requests</h2></div>
+            <div className="inline-actions"><span className="tag">{adminAccessRequests.filter(request => request.status === "PENDING").length} waiting</span><button type="button" className="ghost" onClick={() => void refreshAdminAccessRequests()} disabled={adminAccessLoading}><Icon name="refresh" size={15} /> {adminAccessLoading ? "Refreshing…" : "Refresh"}</button></div>
+          </div>
+          <p className="muted">Verify the SACCO registration and approve or reject the application. Approval creates a new BASIC SACCO when needed and issues a one-time activation code for the applicant's existing account. Share the code privately; it is displayed only after you issue it.</p>
+          {adminAccessNotice && <p className="notice success" role="status">{adminAccessNotice}</p>}
+          {adminAccessError && <p className="error" role="alert">{adminAccessError}</p>}
+          {adminAccessLoading && adminAccessRequests.length === 0 && <p className="muted" role="status">Loading requests…</p>}
+          {!adminAccessLoading && adminAccessRequests.length === 0 && <p className="empty">There are no Admin access requests yet.</p>}
+          {adminAccessRequests.length > 0 && <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th scope="col">Applicant</th><th scope="col">Requested SACCO</th><th scope="col">Status</th><th scope="col">Requested</th><th scope="col">Action</th></tr></thead>
+              <tbody>{[...adminAccessRequests].sort((a, b) => Number(b.status === "PENDING") - Number(a.status === "PENDING")).map(request => <tr key={request.id}>
+                <th scope="row">{request.name}<small className="sacco-reg">{request.phone}</small>{request.email && <small className="sacco-reg">{request.email}</small>}</th>
+                <td>{request.saccoName}<small className="sacco-reg">{request.saccoRegistration}</small></td>
+                <td><span className={`pill ${request.status === "PENDING" ? "off" : "on"}`}>{request.status === "ACTIVATED" ? "Active" : request.status[0] + request.status.slice(1).toLowerCase()}</span></td>
+                <td>{new Date(request.createdAt).toLocaleDateString("en-KE", { dateStyle: "medium" })}</td>
+                <td><div className="inline-actions">
+                  {request.status === "PENDING" && <><button type="button" className="primary" disabled={adminAccessLocked} onClick={() => void reviewAdminAccessRequest(request, "approve")}>{adminAccessBusyId === request.id ? "Working…" : "Approve"}</button><button type="button" className="ghost" disabled={adminAccessLocked} onClick={() => void reviewAdminAccessRequest(request, "reject")}>Reject</button></>}
+                  {request.status === "APPROVED" && <>
+                    <button type="button" className="ghost" disabled={adminAccessLocked} onClick={() => void reissueAdminInvitation(request)}>{adminAccessBusyId === request.id ? "Working…" : request.inviteExpiresAt ? "Reissue code" : "Issue code"}</button>
+                    {request.inviteExpiresAt && <button type="button" className="ghost" disabled={adminAccessLocked} onClick={() => void revokeAdminInvitation(request)}>Revoke code</button>}
+                  </>}
+                  {request.status === "ACTIVATED" && <button type="button" className="ghost" disabled={adminAccessLocked} onClick={() => void issueAdminRecoveryLink(request)}>{adminAccessBusyId === request.id ? "Working…" : "Create recovery link"}</button>}
+                </div></td>
+              </tr>)}</tbody>
+            </table>
           </div>}
+          {Object.entries(adminAccessInvitations).map(([requestId, invitation]) => {
+            const request = adminAccessRequests.find(item => item.id === requestId);
+            if (!request) return null;
+            return <div key={requestId} className="issued-invite activation-link-card" role="status">
+              <strong>One-time activation code for {request.name}</strong>
+              <p>It expires {new Date(invitation.expiresAt).toLocaleString("en-KE")}. Share the code only with this Admin through a private channel. The Admin must sign in to their registered account before using it.</p>
+              <input aria-label={`Activation code for ${request.name}`} value={invitation.code} readOnly onFocus={event => event.currentTarget.select()} />
+              <button type="button" className="ghost" onClick={() => void copyAdminInvitation(requestId)}>{adminAccessCopiedId === requestId ? "Copied" : "Copy activation code"}</button>
+            </div>;
+          })}
+          {Object.entries(adminRecoveryLinks).map(([requestId, recovery]) => {
+            const request = adminAccessRequests.find(item => item.id === requestId);
+            if (!request) return null;
+            return <div key={requestId} className="issued-invite activation-link-card" role="status">
+              <strong>Private password recovery link for {request.name}</strong>
+              <p>It expires {new Date(recovery.expiresAt).toLocaleString("en-KE")}. Send it only to this Admin through a private channel.</p>
+              <input aria-label={`Password recovery link for ${request.name}`} value={recovery.url} readOnly onFocus={event => event.currentTarget.select()} />
+              <button type="button" className="ghost" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(recovery.url);
+                  setAdminRecoveryCopiedId(requestId);
+                  setAdminAccessNotice("Recovery link copied. Share it only with this Admin through a private channel.");
+                } catch {
+                  setAdminRecoveryCopiedId(null);
+                  setAdminAccessNotice("Copy was unavailable. Select the recovery link above and copy it privately.");
+                }
+              }}>{adminRecoveryCopiedId === requestId ? "Copied" : "Copy recovery link"}</button>
+            </div>;
+          })}
         </div>
         <div className="provision-panel">
           <div className="panel-head"><div><p className="eyebrow"><Icon name="chart" size={15} /> PREMIUM BILLING</p><h2>Grant or renew Premium</h2></div><span className="tag">Creator only</span></div>
@@ -687,7 +829,7 @@ const STEP_UP_PURPOSE: Record<MfaScope, string> = {
   "payments.integration.probe": "check M-Pesa credentials",
   "payments.credentials.manage": "change a business's M-Pesa setup",
   "staff.manage": "manage staff access",
-  "platform.provision": "provision a business or grant Premium",
+  "platform.provision": "grant Premium",
   "billing.subscribe": "pay for Premium"
 };
 

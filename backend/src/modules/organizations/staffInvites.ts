@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { StaffInvite } from "@prisma/client";
+import { env } from "../../config/env.js";
 import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
 import { recordAudit } from "../audit/audit.js";
@@ -13,6 +14,7 @@ export const STAFF_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Crockford-style alphabet: no I, L, O or U, so a code read over the phone is unambiguous.
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export type InviteTokenLength = 16 | 32;
 
 export function normalizeStaffPhone(value: string): string {
   const digits = canonicalizePhone(value);
@@ -35,8 +37,15 @@ export function hashInviteToken(value: string): string {
   return createHash("sha256").update(normalizeInviteToken(value)).digest("hex");
 }
 
-export function generateInviteToken(): string {
-  const bytes = randomBytes(16);
+export function buildStaffInvitationUrl(token: string): string {
+  const baseUrl = env.ADMIN_APP_URL ?? env.WEB_ORIGIN;
+  const url = new URL(baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  url.hash = new URLSearchParams({ activation: token }).toString();
+  return url.toString();
+}
+
+export function generateInviteToken(length: InviteTokenLength = 16): string {
+  const bytes = randomBytes(length);
   let raw = "";
   for (const byte of bytes) raw += ALPHABET[byte & 31];
   return raw.match(/.{1,4}/g)!.join("-");
@@ -53,6 +62,8 @@ export interface CreateStaffInviteInput {
   displayName: string;
   licenseNo?: string | undefined;
   actorId: string;
+  tokenLength?: InviteTokenLength;
+  queueSms?: boolean;
 }
 
 export interface CreatedStaffInvite {
@@ -111,7 +122,7 @@ export async function createStaffInvite(input: CreateStaffInviteInput): Promise<
     }
   }
 
-  const token = generateInviteToken();
+  const token = generateInviteToken(input.tokenLength);
   const invite = await prisma.staffInvite.create({
     data: {
       saccoId: input.saccoId,
@@ -135,7 +146,7 @@ export async function createStaffInvite(input: CreateStaffInviteInput): Promise<
   });
 
   let smsQueued = false;
-  if (isSmsConfigured()) {
+  if (input.queueSms !== false && isSmsConfigured()) {
     const sacco = await prisma.sacco.findUnique({ where: { id: input.saccoId }, select: { name: true } });
     const queued = await enqueueSms({
       to: phone,

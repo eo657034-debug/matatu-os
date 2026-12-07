@@ -16,7 +16,7 @@
     "rehearse:production": "node scripts/rehearse-production.mjs",
     "server:provision": "bash scripts/server-provision.sh",
     "deploy:server": "bash scripts/deploy.sh",
-    "typecheck": "corepack pnpm -r typecheck",
+    "typecheck": "corepack pnpm --filter @matatu/shared-types build && corepack pnpm --filter @matatu/api-client build && corepack pnpm --filter @matatu/maps build && corepack pnpm -r typecheck",
     "test": "corepack pnpm -r --workspace-concurrency=1 test",
     "test:isolated": "node scripts/test-isolated.mjs",
     "db:generate": "prisma generate --schema prisma/schema.prisma",

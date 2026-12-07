@@ -3,17 +3,19 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { prisma } from "../../db/prisma.js";
 import { HttpError } from "../../http/errors.js";
-import { routeParam, validate } from "../../http/validation.js";
+import { validate } from "../../http/validation.js";
 import { createSessionSecret, hashSessionToken, issueAccessToken } from "./tokens.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { recordAudit } from "../audit/audit.js";
 import { normalizeInviteToken, hashInviteToken, invitePhone, maskPhone } from "../organizations/staffInvites.js";
 import { createPrismaRateLimitStore, limiterScope } from "../../security/prismaRateLimitStore.js";
+import type { Request, Response, NextFunction } from "express";
 
 const acceptSchema = z.object({
   token: z.string().trim().min(16).max(64),
   password: z.string().min(8).max(128)
 });
+const previewSchema = z.object({ token: z.string().trim().min(16).max(64) });
 
 const inviteLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -26,20 +28,23 @@ const inviteLimiter = rateLimit({
 
 function tokenOf(value: string | undefined): string {
   const token = normalizeInviteToken(value ?? "");
-  if (token.length !== 16) throw new HttpError(400, "Enter the full staff invite code.", "STAFF_INVITE_CODE_INVALID");
+  if (token.length !== 16 && token.length !== 32) throw new HttpError(400, "Enter the full invitation code.", "STAFF_INVITE_CODE_INVALID");
   return token;
 }
 
 export const invitesRouter: Router = Router();
 
-invitesRouter.get("/:token", inviteLimiter, async (req, res, next) => {
+invitesRouter.post("/preview", inviteLimiter, validate(previewSchema, "body"), async (req, res, next) => {
   try {
-    const token = tokenOf(routeParam(req, "token"));
+    const token = tokenOf(previewSchema.parse(req.body).token);
     const invite = await prisma.staffInvite.findUnique({
       where: { tokenHash: hashInviteToken(token) },
-      include: { sacco: { select: { name: true } } }
+      include: {
+        sacco: { select: { name: true } },
+        adminAccessRequest: { select: { userId: true } }
+      }
     });
-    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= new Date()) {
+    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= new Date() || invite.adminAccessRequest?.userId) {
       throw new HttpError(404, "This invite is not valid. Ask your SACCO administrator for a new one.", "STAFF_INVITE_INVALID");
     }
     res.setHeader("Cache-Control", "no-store");
@@ -62,8 +67,11 @@ invitesRouter.post("/accept", inviteLimiter, validate(acceptSchema, "body"), asy
     const input = acceptSchema.parse(req.body);
     const tokenHash = hashInviteToken(tokenOf(input.token));
 
-    const invite = await prisma.staffInvite.findUnique({ where: { tokenHash } });
-    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= new Date()) {
+    const invite = await prisma.staffInvite.findUnique({
+      where: { tokenHash },
+      include: { adminAccessRequest: { select: { userId: true } } }
+    });
+    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= new Date() || invite.adminAccessRequest?.userId) {
       throw new HttpError(404, "This invite is not valid. Ask your SACCO administrator for a new one.", "STAFF_INVITE_INVALID");
     }
 
@@ -155,6 +163,25 @@ invitesRouter.post("/accept", inviteLimiter, validate(acceptSchema, "body"), asy
         },
         tx
       );
+      const accessRequest = invite.role === "SACCO_ADMIN"
+        ? await tx.adminAccessRequest.findUnique({
+            where: { activationInviteId: invite.id },
+            select: { id: true }
+          })
+        : null;
+      const activatedRequest = await tx.adminAccessRequest.updateMany({
+        where: { activationInviteId: invite.id, status: "APPROVED" },
+        data: { status: "ACTIVATED", activatedAt: new Date() }
+      });
+      if (activatedRequest.count === 1 && accessRequest) {
+        await recordAudit({
+          actorId: user.id,
+          action: "ADMIN_ACCESS_ACTIVATED",
+          entity: "AdminAccessRequest",
+          entityId: accessRequest.id,
+          metadata: { saccoId: invite.saccoId, role: invite.role }
+        }, tx);
+      }
 
       return user;
     });

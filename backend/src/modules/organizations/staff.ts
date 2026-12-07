@@ -6,7 +6,7 @@ import { routeParam, validate } from "../../http/validation.js";
 import { recordAudit } from "../audit/audit.js";
 import { authenticate, requireRoles, requireSaccoMembership, type AuthenticatedRequest } from "../auth/middleware.js";
 import { requireStepUp } from "../auth/mfa/stepUp.js";
-import { STAFF_ROLES, createStaffInvite, inviteSummary, type CreatedStaffInvite } from "./staffInvites.js";
+import { STAFF_ROLES, buildStaffInvitationUrl, createStaffInvite, inviteSummary, type CreatedStaffInvite } from "./staffInvites.js";
 
 const inviteSchema = z.object({
   role: z.enum(["SACCO_ADMIN", "DISPATCHER", "CONDUCTOR", "TURNBOY", "INSPECTOR", "RELIEF_DRIVER", "DRIVER"]),
@@ -31,7 +31,7 @@ function saccoIdOf(req: AuthenticatedRequest): string {
 }
 
 function createdInviteBody(created: CreatedStaffInvite, invitedByName: string | null) {
-  return { ...inviteSummary(created.invite, invitedByName), token: created.token, smsQueued: created.smsQueued };
+  return { ...inviteSummary(created.invite, invitedByName), smsQueued: created.smsQueued };
 }
 
 staffRouter.get("/", authenticate, requireSaccoMembership, requireRoles("CREATOR", "SACCO_ADMIN", "DISPATCHER"), async (req: AuthenticatedRequest, res, next) => {
@@ -126,8 +126,23 @@ staffRouter.post("/invites", authenticate, requireSaccoMembership, requireRoles(
       licenseNo: input.licenseNo,
       actorId: req.auth!.userId
     });
+    const invitationUrl = created.smsQueued ? undefined : buildStaffInvitationUrl(created.token);
+    if (invitationUrl) {
+      await recordAudit({
+        actorId: req.auth!.userId,
+        action: "STAFF_INVITE_PROVIDER_UNAVAILABLE",
+        entity: "StaffInvite",
+        entityId: created.invite.id,
+        metadata: { saccoId, role: input.role, channel: "PRIVATE_LINK" }
+      });
+    }
     const actor = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { displayName: true } });
-    res.status(201).json({ data: createdInviteBody(created, actor?.displayName ?? null) });
+    res.status(201).json({
+      data: {
+        ...createdInviteBody(created, actor?.displayName ?? null),
+        ...(invitationUrl ? { invitationUrl } : {})
+      }
+    });
   } catch (error) {
     next(error);
   }
@@ -188,32 +203,35 @@ staffRouter.patch("/:userId", authenticate, requireSaccoMembership, requireRoles
       }
     }
 
+    let driverId: string | null = null;
     if (status === "REMOVED") {
       const driver = await prisma.driver.findUnique({ where: { userId }, select: { id: true } });
       if (driver) {
+        driverId = driver.id;
         const activeTrips = await prisma.trip.count({
           where: { saccoId, driverId: driver.id, status: { in: [...ACTIVE_TRIP_STATUSES] } }
         });
         if (activeTrips > 0) {
           throw new HttpError(409, "This driver is assigned to scheduled or active trips. Reassign or complete those trips first.", "STAFF_DRIVER_BUSY", { activeTrips });
         }
-        await prisma.$transaction([
-          prisma.vehicleDriver.deleteMany({ where: { driverId: driver.id, vehicle: { saccoId } } }),
-          prisma.membership.update({ where: { id: membership.id }, data: { status } })
-        ]);
-      } else {
-        await prisma.membership.update({ where: { id: membership.id }, data: { status } });
       }
-    } else {
-      await prisma.membership.update({ where: { id: membership.id }, data: { status } });
     }
 
-    await recordAudit({
-      actorId: req.auth!.userId,
-      action: "STAFF_STATUS_CHANGED",
-      entity: "Membership",
-      entityId: membership.id,
-      metadata: { saccoId, status }
+    await prisma.$transaction(async (tx) => {
+      if (driverId) {
+        await tx.vehicleDriver.deleteMany({ where: { driverId, vehicle: { saccoId } } });
+      }
+      await tx.membership.update({ where: { id: membership.id }, data: { status } });
+      if (status !== "ACTIVE") {
+        await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
+      await recordAudit({
+        actorId: req.auth!.userId,
+        action: "STAFF_STATUS_CHANGED",
+        entity: "Membership",
+        entityId: membership.id,
+        metadata: { saccoId, status, sessionsRevoked: status !== "ACTIVE" }
+      }, tx);
     });
 
     res.json({ data: { userId, status } });

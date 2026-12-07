@@ -364,6 +364,16 @@
   line-height: 1.5;
 }
 
+.activation-link-card input {
+  width: 100%;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #cfe3d6;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 13px;
+}
+
 .invite-code {
   display: block;
   padding: 12px 14px;

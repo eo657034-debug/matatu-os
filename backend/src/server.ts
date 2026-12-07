@@ -4,6 +4,7 @@ import { env } from "./config/env.js";
 import { prisma } from "./db/prisma.js";
 import { createRealtimeServer } from "./realtime/socket.js";
 import { startBackgroundJobs, stopBackgroundJobs } from "./jobs/scheduler.js";
+import { startHoldExpirationWorker } from "./modules/bookings/expirationWorker.js";
 
 const SHUTDOWN_DEADLINE_MS = 20_000;
 
@@ -16,7 +17,8 @@ httpServer.keepAliveTimeout = 5_000;
 
 const realtime = createRealtimeServer(httpServer);
 
-startBackgroundJobs();
+startHoldExpirationWorker();
+if (env.RUN_BACKGROUND_JOBS) startBackgroundJobs();
 
 httpServer.listen(env.PORT, env.BIND_HOST, () => {
   console.log(`Matatu OS API listening on ${env.BIND_HOST}:${env.PORT}`);

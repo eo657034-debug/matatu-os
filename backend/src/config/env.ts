@@ -20,10 +20,14 @@ const optionalUrl = z.preprocess(
   (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
   z.string().url().optional()
 );
-
+const optionalText = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  z.string().trim().min(1).optional()
+);
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(8080),
+  RUN_BACKGROUND_JOBS: z.enum(["true", "false"]).default("true").transform((value) => value === "true"),
   // Network interface for the HTTP server. Production binds loopback so only
   // the reverse proxy on the same host can reach the API; development binds all
   // interfaces so phones and tablets on the LAN can use the apps.
@@ -53,6 +57,7 @@ const envSchema = z.object({
       "Every JWT_PREVIOUS_SECRETS entry must be a unique, non-placeholder secret of at least 32 characters"
     ),
   WEB_ORIGIN: z.string().url().default("http://127.0.0.1:3001"),
+  ADMIN_APP_URL: optionalUrl,
   // Extra browser origins allowed to sign in (creator, driver, passenger
   // consoles). Comma-separated, exact scheme + host, no paths.
   ADDITIONAL_WEB_ORIGINS: z
@@ -217,6 +222,16 @@ const envSchema = z.object({
       ctx.addIssue({ code: "custom", path: ["PUBLIC_API_BASE_URL"], message: "PUBLIC_API_BASE_URL is required in production so SACCO callback URLs are reachable" });
     } else if (!new URL(value.PUBLIC_API_BASE_URL).protocol.startsWith("https")) {
       ctx.addIssue({ code: "custom", path: ["PUBLIC_API_BASE_URL"], message: "PUBLIC_API_BASE_URL must use HTTPS in production" });
+    }
+
+    if (value.ADMIN_APP_URL) {
+      const adminAppUrl = new URL(value.ADMIN_APP_URL);
+      if (adminAppUrl.protocol !== "https:") {
+        ctx.addIssue({ code: "custom", path: ["ADMIN_APP_URL"], message: "ADMIN_APP_URL must use HTTPS in production" });
+      }
+      if (adminAppUrl.origin !== new URL(value.WEB_ORIGIN).origin) {
+        ctx.addIssue({ code: "custom", path: ["ADMIN_APP_URL"], message: "ADMIN_APP_URL must use the configured Admin web origin" });
+      }
     }
   }
 

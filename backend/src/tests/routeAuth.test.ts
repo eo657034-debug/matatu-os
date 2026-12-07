@@ -44,10 +44,15 @@ function registrationsIn(file: string): Registration[] {
 }
 
 const allowlist: Record<string, { reason: string; requires: string[] }> = {
+  "auth/routes.ts:POST:/register": { reason: "public passenger signup; rate-limited, phone-bound and password-hashed", requires: ["passengerRegistrationLimiter", "normalizeStaffPhone", "blindIndexPhone", "hashPassword", "AUTH_PASSENGER_REGISTERED"] },
   "auth/routes.ts:POST:/login": { reason: "public sign-in; rate-limited and audited", requires: ["failedLoginAttempts", "observeLoginFailure"] },
   "auth/routes.ts:POST:/refresh": { reason: "public token refresh; refresh token is the credential and is rate-limited", requires: ["refreshToken"] },
-  "auth/invites.ts:GET:/:token": { reason: "staff invite preview; 16-character single-use token is the credential", requires: ["inviteLimiter"] },
+  "auth/invites.ts:POST:/preview": { reason: "staff invite preview; a single-use code is sent in the request body and rate-limited", requires: ["inviteLimiter", "tokenHash"] },
   "auth/invites.ts:POST:/accept": { reason: "staff invite acceptance; token plus password are the credentials", requires: ["inviteLimiter", "tokenHash"] },
+  "auth/adminAccess.ts:POST:/requests": { reason: "public Admin application; rate-limited, account-bound and status code is hashed", requires: ["accessRequestLimiter", "hashSessionToken", "hashPassword", "recordAudit"] },
+  "auth/adminAccess.ts:POST:/status": { reason: "private applicant status lookup; high-entropy code is hashed and rate-limited", requires: ["statusLimiter", "hashSessionToken"] },
+  "auth/adminAccess.ts:POST:/password-reset/request": { reason: "generic public password recovery request; rate-limited and reset code is SMS-only", requires: ["passwordResetLimiter", "passwordResetRequestHandler"] },
+  "auth/adminAccess.ts:POST:/password-reset/confirm": { reason: "single-use password recovery code and new password are validated; rate-limited", requires: ["passwordResetLimiter", "passwordResetConfirmHandler"] },
   "health/routes.ts:GET:/live": { reason: "liveness probe; returns no tenant data", requires: [] },
   "health/routes.ts:GET:/ready": { reason: "readiness probe; returns service status only", requires: [] },
   "metrics/routes.ts:GET:/": { reason: "Prometheus scrape; fails closed without METRICS_TOKEN and compares in constant time", requires: ["env.METRICS_TOKEN", "tokenMatches"] },
@@ -124,4 +129,19 @@ test("public entry points are rate-limited or token-checked where they cannot us
   assert.ok(billingSource.includes("requireSubscriptionCallbackToken"), "subscription callbacks must authenticate the platform token");
   const metricsSource = readFileSync(join(modulesRoot, "metrics/routes.ts"), "utf8");
   assert.ok(metricsSource.includes("if (!expected)") && metricsSource.includes("404"), "metrics must fail closed without a token");
+});
+
+test("Creator Admin application decisions require staff-management step-up", () => {
+  const source = readFileSync(join(modulesRoot, "auth/adminAccess.ts"), "utf8");
+  for (const route of [
+    'post("/requests/:requestId/approve"',
+    'post("/requests/:requestId/reject"',
+    'post("/requests/:requestId/invitation/reissue"',
+    'post("/requests/:requestId/invitation/revoke"'
+  ]) {
+    const start = source.indexOf(`adminAccessRouter.${route}`);
+    assert.notEqual(start, -1, `expected Creator review route ${route}`);
+    const end = source.indexOf("\n", start);
+    assert.match(source.slice(start, end), /requireRoles\("CREATOR"\).*requireStepUp\("staff\.manage"\)/, `${route} must require Creator role and a single-use staff.manage grant`);
+  }
 });

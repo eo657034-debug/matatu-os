@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionRejected, sessionToken, startSession } from "@matatu/api-client";
+import { ApiClientError, MatatuApiClient, endSession, explainError, resumeSession, sessionRejected, sessionToken, startSession } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
-import type { BoardingVerification, DailyOperationsRow, DriverAdminRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationItem, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, PassengerSummary, PaymentTransactionRow, PaymentTotals, RatingsResponse, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoFeature, SaccoMpesaSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffInviteSummary, StaffMemberRow, StaffRole, SubscriptionSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleMaintenanceResponse, VehicleSummary } from "@matatu/shared-types";
+import type { AdminAccessStatus, BoardingVerification, DailyOperationsRow, DriverAdminRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationItem, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, PassengerSummary, PaymentTransactionRow, PaymentTotals, RatingsResponse, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoFeature, SaccoMpesaSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffInviteSummary, StaffMemberRow, StaffRole, SubscriptionSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleMaintenanceResponse, VehicleSummary } from "@matatu/shared-types";
 import { FEATURE_LABELS, planHasFeature } from "@matatu/shared-types";
 import { AssistantDock, Icon, InstallApp, Pages, usePageRoute } from "@matatu/ui";
 
@@ -49,15 +49,105 @@ const navigationItems = [
 ];
 const SECTION_IDS = [...navigationItems.map(item => item.id), "trip-roster"];
 const SECTION_LABELS: Record<string, string> = { ...Object.fromEntries(navigationItems.map(item => [item.id, item.label])), "trip-roster": "Trip roster" };
+type AuthMode = "login" | "request" | "status" | "activate" | "admin-activate" | "forgot" | "reset";
+type AuthLanguage = "en" | "sw";
+const AUTH_COPY = {
+  en: {
+    loginTitle: "SACCO Admin", intro: "Use your phone number and password to open your SACCO workspace.",
+    phone: "Phone number", password: "Password", signIn: "Sign in", signingIn: "Signing in…",
+    forgot: "Forgot password?", request: "Request Admin access", activate: "I have an invitation link or code",
+    requestTitle: "Register your SACCO", requestIntro: "Create your Admin account and enter your SACCO details. The Creator reviews the application; access is enabled only after approval and code activation.",
+    name: "Your full name", email: "Email address (optional)", saccoName: "SACCO name", registration: "SACCO registration number", sendRequest: "Create account and request access",
+    confirmPassword: "Confirm password", adminActivationTitle: "Activate Admin access", adminActivationIntro: "You are signed in to the account that applied. Enter the one-time code shared by the Creator to activate your approved SACCO access.",
+    statusTitle: "Check request status", requestCode: "Request code", checkStatus: "Check status",
+    forgotTitle: "Reset your password", forgotIntro: "Enter the phone number on your Admin account. We will send instructions if your account is found. If SMS is unavailable or does not arrive, ask the platform Creator for a private recovery link.",
+    resetLinkIntro: "Enter the phone number on your Admin account and choose a new password.",
+    sendCode: "Send reset code", resetTitle: "Choose a new password", resetCode: "Reset code", newPassword: "New password", changePassword: "Change password",
+    activationTitle: "Activate Admin access", activationIntro: "Open your private invitation link or enter the invitation code. Check that the name and SACCO are yours, then choose your password.",
+    inviteCode: "Invitation code", checkCode: "Check code", activateAccount: "Activate my account",
+    back: "Back to sign in", requestAnother: "Request access for another SACCO", english: "English", kiswahili: "Kiswahili",
+    codeHint: "Keep this request code. You will need it to check your application.",
+    pending: "Your account and SACCO application are waiting for Creator approval. You cannot access the SACCO dashboard until activation.",
+    approved: "Your request is approved. Sign in with the account you registered, then enter the one-time activation code shared by the Creator.",
+    rejected: "This request was not approved. Contact the SACCO office if you need help.",
+    activated: "Your access is active. You can now sign in with your phone number and password.",
+    resetSent: "If we find an Admin account for this number, we will send a reset code by SMS.",
+    resetDone: "Your password has been changed. Sign in with your new password.",
+    requestSent: "Account created and application submitted. Keep your password and request code; the Creator will review your application."
+  },
+  sw: {
+    loginTitle: "Admin wa SACCO", intro: "Tumia nambari ya simu na nenosiri kufungua akaunti ya SACCO yako.",
+    phone: "Nambari ya simu", password: "Nenosiri", signIn: "Ingia", signingIn: "Inaingia…",
+    forgot: "Umesahau nenosiri?", request: "Omba ruhusa ya Admin", activate: "Nina kiungo au msimbo wa mwaliko",
+    requestTitle: "Sajili SACCO yako", requestIntro: "Unda akaunti yako ya Admin na uweke maelezo ya SACCO. Creator atakagua ombi; ruhusa itaanza baada ya idhini na kuweka msimbo.",
+    name: "Majina yako kamili", email: "Barua pepe (si lazima)", saccoName: "Jina la SACCO", registration: "Nambari ya usajili wa SACCO", sendRequest: "Unda akaunti na uombe ruhusa",
+    confirmPassword: "Thibitisha nenosiri", adminActivationTitle: "Washa ruhusa ya Admin", adminActivationIntro: "Umeingia kwenye akaunti iliyotuma ombi. Weka msimbo wa mara moja uliotumwa na Creator ili kuwasha ruhusa ya SACCO iliyoidhinishwa.",
+    statusTitle: "Angalia hali ya ombi", requestCode: "Msimbo wa ombi", checkStatus: "Angalia hali",
+    forgotTitle: "Weka upya nenosiri", forgotIntro: "Weka nambari ya simu ya akaunti yako ya Admin. Tutatuma maelekezo tukipata akaunti. SMS isipofika, mwombe Creator kiungo cha faragha cha kurejesha akaunti.",
+    resetLinkIntro: "Weka nambari ya simu ya akaunti yako ya Admin na uchague nenosiri jipya.",
+    sendCode: "Tuma msimbo", resetTitle: "Chagua nenosiri jipya", resetCode: "Msimbo wa kuweka upya", newPassword: "Nenosiri jipya", changePassword: "Badilisha nenosiri",
+    activationTitle: "Washa akaunti ya Admin", activationIntro: "Fungua kiungo cha mwaliko wa faragha au weka msimbo. Hakikisha jina na SACCO ni vyako, kisha chagua nenosiri.",
+    inviteCode: "Msimbo wa mwaliko", checkCode: "Angalia msimbo", activateAccount: "Washa akaunti yangu",
+    back: "Rudi kuingia", requestAnother: "Omba ruhusa ya SACCO nyingine", english: "English", kiswahili: "Kiswahili",
+    codeHint: "Hifadhi msimbo huu wa ombi. Utahitaji kuangalia ombi lako.",
+    pending: "Akaunti na ombi la SACCO vinasubiri idhini ya Creator. Huwezi kufungua dashibodi kabla ya kuwasha akaunti.",
+    approved: "Ombi limeidhinishwa. Ingia kwenye akaunti uliyosajili kisha uweke msimbo wa mara moja ulioshirikiwa na Creator.",
+    rejected: "Ombi hili halijakubaliwa. Wasiliana na ofisi ya SACCO kwa msaada.",
+    activated: "Akaunti yako iko tayari. Sasa unaweza kuingia kwa nambari ya simu na nenosiri.",
+    resetSent: "Tukipata akaunti ya Admin ya nambari hii, tutatuma msimbo kwa SMS.",
+    resetDone: "Nenosiri limebadilishwa. Ingia kwa nenosiri jipya.",
+    requestSent: "Akaunti imeundwa na ombi limetumwa. Hifadhi nenosiri na msimbo wa ombi; Creator atakagua ombi lako."
+  }
+} as const;
+
+function authErrorMessage(cause: unknown, fallback: string): string {
+  if (!(cause instanceof ApiClientError)) return fallback;
+  const knownCodes = new Set([
+    "AUTH_INVALID", "AUTH_RATE_LIMITED", "SESSION_EXPIRED", "SESSION_INVALID", "SESSION_REUSE_DETECTED",
+    "ADMIN_ACCESS_REQUEST_PENDING", "ADMIN_ACCESS_REQUEST_NOT_FOUND", "ADMIN_ACCESS_RATE_LIMITED",
+    "ADMIN_ACCESS_ACCOUNT_EXISTS", "ADMIN_ACCESS_ACTIVATION_CODE_INVALID", "ADMIN_ACCESS_ACTIVATION_CODE_UNAVAILABLE",
+    "ADMIN_ACCESS_ACTIVATION_CODE_USED", "ADMIN_ACCESS_ACTIVATION_NOT_AVAILABLE", "ADMIN_ACCESS_ACTIVATION_CONFLICT",
+    "ADMIN_ACCESS_MEMBERSHIP_NOT_READY",
+    "PASSWORD_RESET_INVALID", "PASSWORD_RESET_RATE_LIMITED", "STAFF_INVITE_INVALID", "STAFF_INVITE_USED",
+    "STAFF_PHONE_INVALID", "SMS_DELIVERY_UNAVAILABLE", "REQUEST_TIMEOUT", "SACCO_ACCESS_DENIED"
+  ]);
+  if (cause.code && knownCodes.has(cause.code)) return explainError(cause, fallback);
+  if (cause.status === 429) return "Too many attempts. Please wait a few minutes and try again.";
+  if (cause.status >= 500) return "We could not complete that request right now. Check your connection and try again.";
+  return fallback;
+}
 
 function App() {
   const [depthMode, setDepthMode] = useState<DepthMode>(readDepthMode);
+  const [initialAuthLinks] = useState(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const activation = params.get("activation")?.toUpperCase() ?? "";
+    const passwordReset = params.get("password-reset")?.toUpperCase() ?? "";
+    if (activation || passwordReset) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    return { activation, passwordReset };
+  });
+  const activationLinkToken = initialAuthLinks.activation;
+  const passwordResetLinkToken = initialAuthLinks.passwordReset;
   const [user, setUser] = useState<UserSummary | null>(null);
   const [resources, setResources] = useState(empty);
   const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? "");
   const [restoreState, setRestoreState] = useState<"idle" | "retrying" | "offline">("idle");
   const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>(passwordResetLinkToken ? "reset" : activationLinkToken ? "activate" : "login");
+  const [authLanguage, setAuthLanguage] = useState<AuthLanguage>("en");
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [requestName, setRequestName] = useState("");
+  const [requestEmail, setRequestEmail] = useState("");
+  const [requestPassword, setRequestPassword] = useState("");
+  const [requestPasswordConfirm, setRequestPasswordConfirm] = useState("");
+  const [requestSaccoName, setRequestSaccoName] = useState("");
+  const [requestSaccoRegistration, setRequestSaccoRegistration] = useState("");
+  const [adminActivationCode, setAdminActivationCode] = useState("");
+  const [requestCode, setRequestCode] = useState("");
+  const [accessStatus, setAccessStatus] = useState<AdminAccessStatus | null>(null);
+  const [resetCode, setResetCode] = useState(passwordResetLinkToken);
+  const [resetLinkMode, setResetLinkMode] = useState(Boolean(passwordResetLinkToken));
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [success, setSuccess] = useState<string | null>(null);
@@ -144,8 +234,9 @@ function App() {
   const [inviteDraft, setInviteDraft] = useState({ role: "DISPATCHER" as StaffRole, phone: "", displayName: "", licenseNo: "" });
   const [inviteBusy, setInviteBusy] = useState(false);
   const [issuedInvite, setIssuedInvite] = useState<StaffInviteCreated | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
   const [assignmentDraft, setAssignmentDraft] = useState({ driverId: "", vehicleId: "" });
-  const [inviteActivation, setInviteActivation] = useState({ token: "", password: "" });
+  const [inviteActivation, setInviteActivation] = useState({ token: activationLinkToken, password: "" });
   const [invitePreview, setInvitePreview] = useState<StaffInvitePreview | null>(null);
   const [inviteActivationBusy, setInviteActivationBusy] = useState(false);
   const [inviteActivationError, setInviteActivationError] = useState<string | null>(null);
@@ -162,13 +253,23 @@ function App() {
     document.documentElement.dataset.depthMode = depthMode;
     localStorage.setItem("matatu-os-depth-mode", depthMode);
   }, [depthMode]);
+  useEffect(() => {
+    if (!activationLinkToken) return;
+    setInviteActivationBusy(true);
+    void api.previewStaffInvite(activationLinkToken).then(preview => {
+      setInvitePreview(preview);
+      setInviteActivationError(null);
+    }).catch(cause => {
+      setInviteActivationError(authErrorMessage(cause, "This invitation link is no longer valid. Ask the platform Creator for a new one."));
+    }).finally(() => setInviteActivationBusy(false));
+  }, [activationLinkToken]);
 
   function resolveSaccoId(profile: UserSummary & { memberships?: Array<{ saccoId: string; status: string }> }) {
     const memberships = profile.memberships ?? [];
     const active = memberships.filter(m => m.status === "ACTIVE");
     const pinned = import.meta.env.VITE_SACCO_ID;
     if (pinned && active.some(m => m.saccoId === pinned)) return pinned;
-    return active[0]?.saccoId ?? memberships[0]?.saccoId ?? "";
+    return active[0]?.saccoId ?? "";
   }
 
   async function restoreProfile() {
@@ -178,7 +279,17 @@ function App() {
       setUser(profile);
       setRestoreState("idle");
       const id = resolveSaccoId(profile);
-      if (id) { setSaccoId(id); void loadWorkspace(id, profile.role); }
+      if (id) {
+        setSaccoId(id);
+        void loadWorkspace(id, profile.role);
+      } else if (profile.role === "SACCO_ADMIN") {
+        setSaccoId("");
+        setAdminActivationCode("");
+        setAuthMode("admin-activate");
+      } else {
+        signOut();
+        setError("This account has no active SACCO membership.");
+      }
     } catch (cause) {
       if (sessionRejected(cause)) { signOut(); return; }
       setRestoreState("offline");
@@ -325,8 +436,107 @@ function App() {
       setLoading(false);
     }
   }
-  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) throw new Error("Use a SACCO admin or dispatcher account to access this app."); startSession(api, SESSION_KEY, result); const profile = await api.me(); const id = resolveSaccoId(profile); if (!id) throw new Error("No active SACCO membership is assigned to this admin."); setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role); } catch (cause) { endSession(api, SESSION_KEY); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { endSession(api, SESSION_KEY); setUser(null); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setInviteDraft({ role: "DISPATCHER", phone: "", displayName: "", licenseNo: "" }); setInviteBusy(false); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" }); setInviteActivation({ token: "", password: "" }); setInvitePreview(null); setInviteActivationBusy(false); setInviteActivationError(null); }
+  async function login(event: React.FormEvent) {
+    event.preventDefault(); setLoading(true); setError(null); setAuthNotice(null);
+    try {
+      const result = await api.login(phone, password);
+      if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) {
+        setError("This account cannot open the SACCO Admin app. Contact the platform Creator for help.");
+        return;
+      }
+      startSession(api, SESSION_KEY, result);
+      const profile = await api.me();
+      const id = resolveSaccoId(profile);
+      if (!id) {
+        if (profile.role !== "SACCO_ADMIN") {
+          endSession(api, SESSION_KEY);
+          setError("Your sign-in worked, but no active SACCO access is assigned to this account. Contact the platform Creator.");
+          return;
+        }
+        setUser(profile);
+        setSaccoId("");
+        setAdminActivationCode("");
+        setAuthMode("admin-activate");
+        return;
+      }
+      setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role);
+    } catch (cause) {
+      endSession(api, SESSION_KEY); setUser(null);
+      setError(authErrorMessage(cause, "We could not sign you in. Check your phone number and password, then try again."));
+    } finally { setLoading(false); }
+  }
+  async function requestAdminAccess(event: React.FormEvent) {
+    event.preventDefault(); setLoading(true); setError(null); setAuthNotice(null);
+    if (requestPassword !== requestPasswordConfirm) {
+      setLoading(false);
+      setError("The passwords do not match.");
+      return;
+    }
+    try {
+      const result = await api.requestAdminAccess({
+        name: requestName, phone, password: requestPassword, ...(requestEmail.trim() ? { email: requestEmail.trim() } : {}),
+        saccoName: requestSaccoName, saccoRegistration: requestSaccoRegistration
+      });
+      setRequestPassword("");
+      setRequestPasswordConfirm("");
+      setRequestCode(result.requestCode);
+      setAccessStatus({ status: "PENDING", saccoName: requestSaccoName, message: null });
+      setAuthNotice(AUTH_COPY[authLanguage].requestSent);
+      setAuthMode("status");
+    } catch (cause) {
+      setError(authErrorMessage(cause, "We could not send your request. Check the details and try again."));
+    } finally { setLoading(false); }
+  }
+  async function activateAdminAccount(event: React.FormEvent) {
+    event.preventDefault(); setLoading(true); setError(null); setAuthNotice(null);
+    try {
+      const activated = await api.activateAdminAccess(adminActivationCode);
+      const profile = await api.me();
+      const id = resolveSaccoId(profile);
+      if (!id || id !== activated.saccoId) {
+        throw new Error("Activation succeeded, but the active SACCO membership could not be confirmed. Refresh your session before continuing.");
+      }
+      setAdminActivationCode("");
+      setUser(profile);
+      setSaccoId(id);
+      await loadWorkspace(id, profile.role);
+    } catch (cause) {
+      if (sessionRejected(cause)) signOut();
+      setError(authErrorMessage(cause, "We could not activate this account. Confirm you are signed in with the account that applied and check the code."));
+    } finally { setLoading(false); }
+  }
+  async function checkAdminAccessStatus(event: React.FormEvent) {
+    event.preventDefault(); setLoading(true); setError(null); setAuthNotice(null);
+    try {
+      setAccessStatus(await api.adminAccessStatus(requestCode));
+    } catch (cause) {
+      setError(authErrorMessage(cause, "We could not check that request. Check the code and try again."));
+    } finally { setLoading(false); }
+  }
+  async function requestPasswordReset(event: React.FormEvent) {
+    event.preventDefault(); setLoading(true); setError(null); setAuthNotice(null);
+    try {
+      const result = await api.requestPasswordReset(phone);
+      setAuthNotice(result.message || AUTH_COPY[authLanguage].resetSent);
+      setPassword("");
+      setResetCode("");
+      setResetLinkMode(false);
+      setAuthMode("reset");
+    } catch (cause) {
+      setError(authErrorMessage(cause, "We could not send reset instructions. Check your phone number and try again."));
+    } finally { setLoading(false); }
+  }
+  async function confirmPasswordReset(event: React.FormEvent) {
+    event.preventDefault(); setLoading(true); setError(null); setAuthNotice(null);
+    try {
+      await api.confirmPasswordReset({ phone, code: resetCode, password });
+      setPassword(""); setResetCode(""); setResetLinkMode(false); setAuthMode("login");
+      setAuthNotice(AUTH_COPY[authLanguage].resetDone);
+    } catch (cause) {
+      setError(authErrorMessage(cause, "We could not change your password. Check the code and try again."));
+    } finally { setLoading(false); }
+  }
+  function signOut() { endSession(api, SESSION_KEY); setUser(null); setAuthMode("login"); setAdminActivationCode(""); setRequestPassword(""); setRequestPasswordConfirm(""); setSaccoId(""); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setInviteDraft({ role: "DISPATCHER", phone: "", displayName: "", licenseNo: "" }); setInviteBusy(false); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" }); setInviteActivation({ token: "", password: "" }); setInvitePreview(null); setInviteActivationBusy(false); setInviteActivationError(null); }
   async function createVehicle(event: React.FormEvent) {
     event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
     try {
@@ -636,14 +846,30 @@ function App() {
         ...(inviteDraft.role === "DRIVER" || inviteDraft.role === "RELIEF_DRIVER" ? { licenseNo: inviteDraft.licenseNo } : {})
       });
       setIssuedInvite(created);
+      setInviteCopied(false);
       setInviteDraft({ role: inviteDraft.role, phone: "", displayName: "", licenseNo: "" });
       await refreshStaff();
-      setSuccess(created.smsQueued ? "Invite queued for SMS delivery." : "Invite created. Share the code with the staff member.");
+      setSuccess(created.invitationUrl
+        ? "SMS is unavailable. A private activation link is ready below; share it only with this staff member."
+        : "Invite queued for SMS delivery.");
     } catch (cause) {
       if (handleStepUpRequired(cause, "staff.manage", () => sendStaffInvite())) return;
       setStaffError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to create the staff invite");
     } finally {
       setInviteBusy(false);
+    }
+  }
+
+  async function copyStaffInviteLink() {
+    const url = issuedInvite?.invitationUrl;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setInviteCopied(true);
+      setSuccess("Private activation link copied. Send it only to the invited staff member.");
+    } catch {
+      setInviteCopied(false);
+      setSuccess("Copy was unavailable. Select the activation link above and copy it privately.");
     }
   }
 
@@ -661,7 +887,7 @@ function App() {
   }
 
   function changeStaffStatus(member: StaffMemberRow, status: "ACTIVE" | "SUSPENDED" | "REMOVED") {
-    if (status === "REMOVED" && !window.confirm(`Remove ${member.displayName} from this SACCO? Their sessions stay valid but they lose access to this workspace.`)) return;
+    if (status === "REMOVED" && !window.confirm(`Remove ${member.displayName} from this SACCO? Their active sessions will be signed out.`)) return;
     void applyStaffStatus(member, status);
   }
 
@@ -736,22 +962,13 @@ function App() {
     }
   }
 
-  async function copyInviteCode(code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
-      setSuccess("Invite code copied.");
-    } catch {
-      setStaffError("Copy failed. Select the code and copy it manually.");
-    }
-  }
-
   async function checkInviteCode(event: React.FormEvent) {
     event.preventDefault();
     setInviteActivationError(null); setInviteActivationBusy(true); setInvitePreview(null);
     try {
       setInvitePreview(await api.previewStaffInvite(inviteActivation.token));
     } catch (cause) {
-      setInviteActivationError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to check that invite code");
+      setInviteActivationError(authErrorMessage(cause, "That invitation code could not be checked. Check it and try again."));
     } finally {
       setInviteActivationBusy(false);
     }
@@ -778,7 +995,7 @@ function App() {
       setInviteActivation({ token: "", password: "" });
       await loadWorkspace(result.saccoId, profile.role);
     } catch (cause) {
-      setInviteActivationError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to activate the invite");
+      setInviteActivationError(authErrorMessage(cause, "We could not activate your account. Check the code and try again."));
     } finally {
       setInviteActivationBusy(false);
     }
@@ -994,20 +1211,82 @@ function App() {
           ? "Expired — renew to restore Premium"
           : "Not active"
     : null;
-  if (!user) return <main className="auth"><div className="auth-stack">
+  const authCopy = AUTH_COPY[authLanguage];
+  const chooseAuthMode = (mode: AuthMode) => { setAuthMode(mode); setError(null); setAuthNotice(null); };
+  if (!user || authMode === "admin-activate") return <main className="auth"><div className="auth-stack">
+    <div className="auth-language" role="group" aria-label="Choose language">
+          <button type="button" aria-pressed={authLanguage === "en"} onClick={() => setAuthLanguage("en")}>{authCopy.english}</button>
+          <button type="button" aria-pressed={authLanguage === "sw"} onClick={() => setAuthLanguage("sw")}>{authCopy.kiswahili}</button>
+    </div>
     {restoreState !== "idle" && <div className="restore-banner" role="alert"><Icon name="warn" size={15} /> You are still signed in on this device — Matatu OS just cannot be reached right now.<button type="button" disabled={restoreState === "retrying"} onClick={() => { setRestoreState("retrying"); void restoreProfile(); }}>{restoreState === "retrying" ? "Trying…" : "Try again"}</button></div>}
-    <form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker"><Icon name="bus" size={15} /> SACCO ADMIN</span><h1>Every bus, every trip, one place.</h1><p>Sign in to run your fleet, routes, staff and payments.</p><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <b className="error" role="alert"><Icon name="warn" size={15} /> {error}</b>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form>
-    <form className="login invite-activation" onSubmit={invitePreview ? activateStaffInvite : checkInviteCode}>
-      <span className="kicker"><Icon name="ticket" size={15} /> STAFF INVITE</span>
-      <h2>Use your invite code</h2>
-      <p>Your SACCO administrator sent you a code. Enter it, then choose your own password.</p>
-      <label><span className="field-label"><Icon name="key" size={15} /> Invite code</span><input placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="one-time-code" value={inviteActivation.token} onChange={event => { setInviteActivation({ ...inviteActivation, token: event.target.value.toUpperCase() }); setInvitePreview(null); setInviteActivationError(null); }} required /></label>
-      {invitePreview && <div className="notice success" role="status"><strong>{invitePreview.saccoName}</strong> · {invitePreview.role.replace("_", " ")} · {invitePreview.displayName} ({invitePreview.phoneMasked})</div>}
-      {invitePreview && <label><span className="field-label"><Icon name="lock" size={15} /> Choose a password</span><input type="password" minLength={8} autoComplete="new-password" value={inviteActivation.password} onChange={event => setInviteActivation({ ...inviteActivation, password: event.target.value })} required /></label>}
-      {inviteActivationError && <b className="error" role="alert"><Icon name="warn" size={15} /> {inviteActivationError}</b>}
-      <button disabled={inviteActivationBusy || !inviteActivation.token.trim() || (invitePreview !== null && inviteActivation.password.length < 8)}><Icon name={invitePreview ? "check" : "search"} size={16} /> {inviteActivationBusy ? "Working…" : invitePreview ? "Activate my account" : "Check code"}</button>
-      {invitePreview && <button type="button" className="link" onClick={() => { setInvitePreview(null); setInviteActivationError(null); }}>Use a different code</button>}
-    </form>
+    {authMode === "login" && <form className="login auth-form" onSubmit={login} aria-labelledby="admin-login-title">
+          <div className="mark">M</div><span className="kicker"><Icon name="bus" size={15} /> SACCO ADMIN</span>
+          <h1 id="admin-login-title">{authCopy.loginTitle}</h1><p>{authCopy.intro}</p>
+          {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
+          <label><span className="field-label"><Icon name="phone" size={16} /> {authCopy.phone}</span><input type="tel" inputMode="tel" autoComplete="username" value={phone} onChange={event => setPhone(event.target.value)} required /></label>
+          <label><span className="field-label"><Icon name="lock" size={16} /> {authCopy.password}</span><span className="password-row"><input type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>
+          {error && <b className="error" role="alert"><Icon name="warn" size={16} /> {error}</b>}
+          <button className="auth-primary" disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? authCopy.signingIn : authCopy.signIn}</button>
+          <div className="auth-links"><button type="button" className="link" onClick={() => chooseAuthMode("forgot")}>{authCopy.forgot}</button><button type="button" className="link" onClick={() => chooseAuthMode("request")}>{authCopy.request}</button><button type="button" className="link" onClick={() => chooseAuthMode("activate")}>{authCopy.activate}</button></div>
+    </form>}
+    {authMode === "request" && <form className="login auth-form" onSubmit={requestAdminAccess} aria-labelledby="admin-request-title">
+          <span className="kicker"><Icon name="users" size={16} /> SACCO ADMIN</span><h1 id="admin-request-title">{authCopy.requestTitle}</h1><p>{authCopy.requestIntro}</p>
+          <label><span className="field-label"><Icon name="person" size={16} /> {authCopy.name}</span><input autoComplete="name" value={requestName} onChange={event => setRequestName(event.target.value)} required minLength={2} maxLength={80} /></label>
+          <label><span className="field-label"><Icon name="phone" size={16} /> {authCopy.phone}</span><input type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={event => setPhone(event.target.value)} required /></label>
+          <label><span className="field-label"><Icon name="person" size={16} /> {authCopy.email}</span><input type="email" autoComplete="email" value={requestEmail} onChange={event => setRequestEmail(event.target.value)} /></label>
+          <label><span className="field-label"><Icon name="lock" size={16} /> {authCopy.newPassword}</span><input type="password" autoComplete="new-password" minLength={8} maxLength={128} value={requestPassword} onChange={event => setRequestPassword(event.target.value)} required /></label>
+          <label><span className="field-label"><Icon name="lock" size={16} /> {authCopy.confirmPassword}</span><input type="password" autoComplete="new-password" minLength={8} maxLength={128} value={requestPasswordConfirm} onChange={event => setRequestPasswordConfirm(event.target.value)} required /></label>
+          <label><span className="field-label"><Icon name="building" size={16} /> {authCopy.saccoName}</span><input value={requestSaccoName} onChange={event => setRequestSaccoName(event.target.value)} required minLength={2} maxLength={120} /></label>
+          <label><span className="field-label"><Icon name="file" size={16} /> {authCopy.registration}</span><input value={requestSaccoRegistration} onChange={event => setRequestSaccoRegistration(event.target.value.toUpperCase())} required minLength={2} maxLength={40} /></label>
+          {error && <b className="error" role="alert">{error}</b>}
+          <button className="auth-primary" disabled={loading}>{loading ? "Sending…" : authCopy.sendRequest}</button>
+          <button type="button" className="link auth-back" onClick={() => chooseAuthMode("login")}>{authCopy.back}</button>
+    </form>}
+    {authMode === "status" && <form className="login auth-form" onSubmit={checkAdminAccessStatus} aria-labelledby="admin-status-title">
+          <span className="kicker"><Icon name="search" size={16} /> SACCO ADMIN</span><h1 id="admin-status-title">{authCopy.statusTitle}</h1>
+          {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
+          {requestCode && <div className="request-code-panel"><strong>{authCopy.codeHint}</strong><code>{requestCode}</code></div>}
+          <label><span className="field-label"><Icon name="key" size={16} /> {authCopy.requestCode}</span><input autoComplete="one-time-code" value={requestCode} onChange={event => setRequestCode(event.target.value)} required /></label>
+          <button className="auth-primary" disabled={loading || requestCode.length < 32}>{loading ? "Checking…" : authCopy.checkStatus}</button>
+          {accessStatus && <div className="access-status" role="status"><strong>{accessStatus.saccoName}</strong><p>{accessStatus.status === "PENDING" ? authCopy.pending : accessStatus.status === "APPROVED" ? authCopy.approved : accessStatus.status === "REJECTED" ? authCopy.rejected : authCopy.activated}</p>{accessStatus.message && <p>{accessStatus.message}</p>}</div>}
+          {error && <b className="error" role="alert">{error}</b>}
+          <button type="button" className="link auth-back" onClick={() => chooseAuthMode("login")}>{authCopy.back}</button>
+          <button type="button" className="link auth-back" onClick={() => chooseAuthMode("request")}>{authCopy.requestAnother}</button>
+    </form>}
+    {authMode === "admin-activate" && user && <form className="login auth-form" onSubmit={activateAdminAccount} aria-labelledby="admin-code-activation-title">
+          <span className="kicker"><Icon name="ticket" size={16} /> SACCO ADMIN</span><h1 id="admin-code-activation-title">{authCopy.adminActivationTitle}</h1>
+          <p>{authCopy.adminActivationIntro}</p><p className="auth-notice" role="status">Signed in as {user.displayName}</p>
+          <label><span className="field-label"><Icon name="key" size={16} /> {authCopy.inviteCode}</span><input autoComplete="one-time-code" value={adminActivationCode} onChange={event => setAdminActivationCode(event.target.value.toUpperCase())} required /></label>
+          {error && <b className="error" role="alert">{error}</b>}
+          <button className="auth-primary" disabled={loading || !adminActivationCode.trim()}>{loading ? "Activating…" : authCopy.activateAccount}</button>
+          <button type="button" className="link auth-back" onClick={signOut}>Sign out</button>
+    </form>}
+    {authMode === "forgot" && <form className="login auth-form" onSubmit={requestPasswordReset} aria-labelledby="password-reset-request-title">
+          <span className="kicker"><Icon name="lock" size={16} /> SACCO ADMIN</span><h1 id="password-reset-request-title">{authCopy.forgotTitle}</h1><p>{authCopy.forgotIntro}</p>
+          <label><span className="field-label"><Icon name="phone" size={16} /> {authCopy.phone}</span><input type="tel" inputMode="tel" autoComplete="username" value={phone} onChange={event => setPhone(event.target.value)} required /></label>
+          {error && <b className="error" role="alert">{error}</b>}
+          <button className="auth-primary" disabled={loading}>{loading ? "Sending…" : authCopy.sendCode}</button>
+          <button type="button" className="link auth-back" onClick={() => chooseAuthMode("login")}>{authCopy.back}</button>
+    </form>}
+    {authMode === "reset" && <form className="login auth-form" onSubmit={confirmPasswordReset} aria-labelledby="password-reset-title">
+          <span className="kicker"><Icon name="lock" size={16} /> SACCO ADMIN</span><h1 id="password-reset-title">{authCopy.resetTitle}</h1><p>{resetLinkMode ? authCopy.resetLinkIntro : authCopy.resetSent}</p>
+          {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
+          <label><span className="field-label"><Icon name="phone" size={16} /> {authCopy.phone}</span><input type="tel" inputMode="tel" autoComplete="username" value={phone} onChange={event => setPhone(event.target.value)} required /></label>
+          {!resetLinkMode && <label><span className="field-label"><Icon name="key" size={16} /> {authCopy.resetCode}</span><input autoComplete="one-time-code" value={resetCode} onChange={event => setResetCode(event.target.value.toUpperCase())} required /></label>}
+          <label><span className="field-label"><Icon name="lock" size={16} /> {authCopy.newPassword}</span><input type="password" autoComplete="new-password" minLength={8} maxLength={128} value={password} onChange={event => setPassword(event.target.value)} required /></label>
+          {error && <b className="error" role="alert">{error}</b>}
+          <button className="auth-primary" disabled={loading}>{loading ? "Updating…" : authCopy.changePassword}</button>
+          <button type="button" className="link auth-back" onClick={() => chooseAuthMode("login")}>{authCopy.back}</button>
+    </form>}
+    {authMode === "activate" && <form className="login auth-form" onSubmit={invitePreview ? activateStaffInvite : checkInviteCode} aria-labelledby="admin-activation-title">
+          <span className="kicker"><Icon name="ticket" size={16} /> SACCO ADMIN</span><h1 id="admin-activation-title">{authCopy.activationTitle}</h1><p>{authCopy.activationIntro}</p>
+          <label><span className="field-label"><Icon name="key" size={16} /> {authCopy.inviteCode}</span><input placeholder="Paste invitation code" autoComplete="one-time-code" value={inviteActivation.token} onChange={event => { setInviteActivation({ ...inviteActivation, token: event.target.value.toUpperCase() }); setInvitePreview(null); setInviteActivationError(null); }} required /></label>
+          {invitePreview && <div className="access-status" role="status"><strong>{invitePreview.saccoName}</strong><p>{invitePreview.role === "SACCO_ADMIN" ? "SACCO Admin" : invitePreview.role.replaceAll("_", " ")} · {invitePreview.displayName}</p><p>{authCopy.phone}: {invitePreview.phoneMasked}</p></div>}
+          {invitePreview && <label><span className="field-label"><Icon name="lock" size={16} /> {authCopy.newPassword}</span><input type="password" minLength={8} maxLength={128} autoComplete="new-password" value={inviteActivation.password} onChange={event => setInviteActivation({ ...inviteActivation, password: event.target.value })} required /></label>}
+          {inviteActivationError && <b className="error" role="alert">{inviteActivationError}</b>}
+          <button className="auth-primary" disabled={inviteActivationBusy || !inviteActivation.token.trim() || (invitePreview !== null && inviteActivation.password.length < 8)}><Icon name={invitePreview ? "check" : "search"} size={16} /> {inviteActivationBusy ? "Checking…" : invitePreview ? authCopy.activateAccount : authCopy.checkCode}</button>
+          <button type="button" className="link auth-back" onClick={() => chooseAuthMode("login")}>{authCopy.back}</button>
+    </form>}
     <InstallApp appName="Matatu OS SACCO Admin" compact />
   </div></main>;
   const liveTrips = resources.trips.filter(t => ["BOARDING", "IN_TRANSIT"].includes(t.status)).length;
@@ -1221,11 +1500,17 @@ function App() {
             {(inviteDraft.role === "DRIVER" || inviteDraft.role === "RELIEF_DRIVER") && <label>Driving licence<input required value={inviteDraft.licenseNo} onChange={event => setInviteDraft({ ...inviteDraft, licenseNo: event.target.value })} /></label>}
             <button disabled={inviteBusy || !workspaceLoaded}>{inviteBusy ? "Creating…" : "Create invite"}</button>
           </form>
-          <p className="muted">The invite code works once, expires after 7 days, and can only be used by the phone number above. Staff activate it from the sign-in screen with a password of their choice. SMS delivery requires configured Africa&apos;s Talking credentials; otherwise share the code directly.</p>
+          <p className="muted">The invitation works once, expires after 7 days, and is bound to the phone number above. Staff activate it with a password of their choice. When SMS is unavailable, you receive a private link to share directly.</p>
           {issuedInvite && <div className="issued-invite">
             <strong>Invite for {issuedInvite.displayName} ({issuedInvite.role.replace("_", " ")})</strong>
-            <code className="invite-code">{issuedInvite.token}</code>
-            <div className="inline-actions"><button type="button" className="action-button small" onClick={() => void copyInviteCode(issuedInvite.token)}>Copy code</button><small>Expires {new Date(issuedInvite.expiresAt).toLocaleString("en-KE")}{issuedInvite.smsQueued ? " · queued for SMS" : ""}</small></div>
+            {issuedInvite.invitationUrl
+              ? <>
+                  <p>Send this private link only to {issuedInvite.displayName}. They can activate their account, then sign in to the Driver app.</p>
+                  <input aria-label={`Activation link for ${issuedInvite.displayName}`} value={issuedInvite.invitationUrl} readOnly onFocus={event => event.currentTarget.select()} />
+                  <button type="button" className="secondary" onClick={() => void copyStaffInviteLink()}>{inviteCopied ? "Copied" : "Copy private link"}</button>
+                </>
+              : <p>Invitation queued for SMS to {issuedInvite.phoneMasked}. Queueing does not guarantee delivery.</p>}
+            <small>Expires {new Date(issuedInvite.expiresAt).toLocaleString("en-KE")}. The invitation token is stored only as a hash.</small>
           </div>}
 
           <div className="card-head" style={{ marginTop: "1.5rem" }}><div><span className="kicker">PENDING</span><h2>Unused invites ({staffInvites.length})</h2></div></div>

@@ -1143,6 +1143,42 @@ test("refresh-token rotation detects replay of a superseded token and revokes th
   }
 });
 
+test("concurrent refresh requests rotate once and revoke the session on replay", async () => {
+  if (!dbAvailable) return;
+  const { hashPassword } = await import("../modules/auth/passwords.js");
+  const passwordHash = await hashPassword(password);
+  const suffix = randomUUID().slice(0, 8);
+  const userId = `itest-refresh-race-${suffix}`;
+
+  try {
+    const user = await prisma.user.create({
+      data: { id: userId, phone: `+25476${suffix}`, displayName: "ITest Refresh Race", role: "DRIVER", passwordHash }
+    });
+    const loginRes = await app.post("/api/v1/auth/login").send({ phone: user.phone, password });
+    assert.equal(loginRes.status, 200, JSON.stringify(loginRes.body));
+    const initialRefreshToken = loginRes.body.data.refreshToken as string;
+
+    const results = await Promise.all([
+      app.post("/api/v1/auth/refresh").send({ refreshToken: initialRefreshToken }),
+      app.post("/api/v1/auth/refresh").send({ refreshToken: initialRefreshToken })
+    ]);
+
+    const successful = results.filter((result) => result.status === 200);
+    const rejected = results.filter((result) => result.status === 401);
+    assert.equal(successful.length, 1, "only one request may rotate a refresh token");
+    assert.equal(rejected.length, 1, "the concurrent replay must be rejected");
+    assert.equal(rejected[0]?.body.error.code, "SESSION_REUSE_DETECTED");
+
+    const session = await prisma.session.findFirstOrThrow({ where: { userId } });
+    assert.ok(session.revokedAt, "concurrent reuse must revoke the entire session");
+    assert.equal(await prisma.auditEvent.count({ where: { actorId: userId, action: "TOKEN_REUSE_DETECTED" } }), 1);
+  } finally {
+    await prisma.auditEvent.deleteMany({ where: { actorId: userId } });
+    await prisma.session.deleteMany({ where: { userId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+  }
+});
+
 test("anomaly detectors emit durable security alerts (login spike + payout burst)", async () => {
   if (!dbAvailable) return;
   const { observeLoginFailure, observePayoutBurst } = await import("../security/anomaly.js");

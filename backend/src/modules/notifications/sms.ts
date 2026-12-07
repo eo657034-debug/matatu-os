@@ -72,8 +72,7 @@ export async function sendSms(to: string, message: string): Promise<SmsSendResul
   }
 
   if (!response.ok) {
-    const errorText = (await response.text()).slice(0, 200);
-    console.error(`[SMS:Error] HTTP ${response.status}: ${errorText}`);
+    console.error(`[SMS:Error] HTTP ${response.status}`);
     return {
       success: false,
       recipient: normalizedRecipient,

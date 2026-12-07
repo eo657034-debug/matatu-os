@@ -883,9 +883,10 @@ export interface StaffInviteSummary {
 }
 
 export interface StaffInviteCreated extends StaffInviteSummary {
-  token: string;
   /** True when the invite SMS was durably queued for delivery. */
   smsQueued: boolean;
+  /** Present only in the authenticated invite-creation response when SMS was not queued. */
+  invitationUrl?: string;
 }
 
 export interface StaffInviteListResponse {
@@ -913,6 +914,42 @@ export interface StaffInviteAcceptResult {
 export interface CreateSaccoResult {
   sacco: SaccoSummary;
   invite: StaffInviteCreated;
+}
+
+export interface AdminAccessRequestSummary {
+  id: string;
+  name: string;
+  phone: string;
+  email: string | null;
+  saccoName: string;
+  saccoRegistration: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "ACTIVATED";
+  reviewMessage: string | null;
+  inviteExpiresAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminAccessActivationResult {
+  status: "APPROVED";
+  inviteExpiresAt: string;
+  activationCode: string;
+}
+
+export interface AdminPasswordResetLinkResult {
+  resetUrl: string;
+  expiresAt: string;
+}
+
+export interface AdminAccessRequestResult {
+  requestCode: string;
+  status: "PENDING";
+  message: string;
+}
+
+export interface AdminAccessStatus {
+  status: "PENDING" | "APPROVED" | "REJECTED" | "ACTIVATED";
+  saccoName: string;
+  message: string | null;
 }
 
 

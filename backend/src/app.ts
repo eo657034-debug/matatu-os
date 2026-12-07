@@ -11,6 +11,7 @@ import { createPrismaRateLimitStore, limiterScope } from "./security/prismaRateL
 import { logRedaction, isHealthProbePath, isProviderCallbackPath, safeRequestSerializer, securityHeaders, REQUEST_ID_PATTERN } from "./config/security.js";
 import { errorHandler, HttpError } from "./http/errors.js";
 import { authRouter } from "./modules/auth/routes.js";
+import { adminAccessRouter } from "./modules/auth/adminAccess.js";
 import { healthRouter } from "./modules/health/routes.js";
 import { organizationsRouter } from "./modules/organizations/routes.js";
 import { staffRouter } from "./modules/organizations/staff.js";
@@ -72,6 +73,7 @@ export function createApp(): Express {
   app.use("/api/v1/auth/login", loginLimiter);
   app.use("/api/v1/auth/refresh", refreshLimiter);
   app.use("/api/v1/auth", authRouter);
+  app.use("/api/v1/admin-access", adminAccessRouter);
   app.use("/api/v1/saccos", organizationsRouter);
   app.use("/api/v1/saccos/:saccoId/staff", staffRouter);
   app.use("/api/v1/saccos/:saccoId/vehicles", fleetRouter);
@@ -103,6 +105,7 @@ export function createApp(): Express {
     app.use(`/api/${namespace}/auth/login`, loginLimiter);
     app.use(`/api/${namespace}/auth/refresh`, refreshLimiter);
     app.use(`/api/${namespace}/auth`, authRouter);
+    app.use(`/api/${namespace}/admin-access`, adminAccessRouter);
     app.use(`/api/${namespace}/saccos`, organizationsRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/staff`, staffRouter);
     app.use(`/api/${namespace}/saccos/:saccoId/vehicles`, fleetRouter);
