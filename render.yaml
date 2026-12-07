@@ -30,7 +30,7 @@ services:
   - type: web
     runtime: static
     name: matatu-os-creator
-    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '...@matatu/creator' build
+    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '@matatu/creator...' build
     staticPublishPath: apps/creator/dist
     envVars:
       - key: VITE_API_URL
@@ -45,7 +45,7 @@ services:
   - type: web
     runtime: static
     name: matatu-os-admin
-    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '...@matatu/admin' build
+    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '@matatu/admin...' build
     staticPublishPath: apps/admin/dist
     envVars:
       - key: VITE_API_URL
@@ -60,7 +60,7 @@ services:
   - type: web
     runtime: static
     name: matatu-os-driver
-    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '...@matatu/driver' build
+    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '@matatu/driver...' build
     staticPublishPath: apps/driver/dist
     envVars:
       - key: VITE_API_URL
@@ -75,7 +75,7 @@ services:
   - type: web
     runtime: static
     name: matatu-os-passenger
-    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '...@matatu/passenger' build
+    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm --filter '@matatu/passenger...' build
     staticPublishPath: apps/passenger/dist
     envVars:
       - key: VITE_API_URL
