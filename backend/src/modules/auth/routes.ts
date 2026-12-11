@@ -12,6 +12,7 @@ import { hashPassword, verifyPassword } from "./passwords.js";
 import { authenticate, isSessionPastAbsoluteLifetime, type AuthenticatedRequest } from "./middleware.js";
 import { createSessionSecret, hashSessionToken, issueAccessToken } from "./tokens.js";
 import { DurableLoginAttemptTracker } from "./durableAttempts.js";
+import { loginPhoneCandidates, normalizeLoginPhone } from "./phoneNumbers.js";
 import { observeLoginFailure } from "../../security/anomaly.js";
 import { mfaRouter } from "./mfa/routes.js";
 import { invitesRouter } from "./invites.js";
@@ -47,15 +48,8 @@ type RefreshOutcome =
   | { kind: "expired" }
   | { kind: "rotated"; sessionId: string; userId: string; role: string; expiresAt: Date };
 
-function normalizePhoneNumber(value: string): string {
-  const digits = value.replace(/\D/g, "");
-  if (digits.startsWith("254") && digits.length === 12) return digits;
-  if (digits.startsWith("0") && digits.length === 10) return `254${digits.slice(1)}`;
-  return digits;
-}
-
 function getLoginAttemptKey(ip: string | undefined, phone: string): string {
-  const normalizedPhone = normalizePhoneNumber(phone);
+  const normalizedPhone = normalizeLoginPhone(phone);
   return `${(ip ?? "unknown").trim()}:${normalizedPhone}`;
 }
 
@@ -123,14 +117,13 @@ authRouter.post("/register", passengerRegistrationLimiter, validate(passengerReg
 authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) => {
   try {
     const { phone, password } = loginSchema.parse(req.body);
-    const normalizedPhone = normalizePhoneNumber(phone);
+    const normalizedPhone = normalizeLoginPhone(phone);
     const attemptKey = getLoginAttemptKey(req.ip, normalizedPhone);
     if (await failedLoginAttempts.isLocked(attemptKey)) {
       throw new HttpError(429, "Too many failed login attempts. Please try again later.", "AUTH_RATE_LIMITED");
     }
 
-    const candidatePhones = Array.from(new Set([phone, normalizedPhone, phone.startsWith("+") ? phone.replace(/\D/g, "") : `+${phone.replace(/\D/g, "")}`]));
-    const user = await prisma.user.findFirst({ where: { phone: { in: candidatePhones } } });
+    const user = await prisma.user.findFirst({ where: { phone: { in: loginPhoneCandidates(phone) } } });
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
       await failedLoginAttempts.recordFailure(attemptKey);
       await observeLoginFailure(req.ip ?? "unknown");
