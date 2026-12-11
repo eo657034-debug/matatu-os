@@ -93,7 +93,7 @@ services:
     region: frankfurt
     plan: free
     numInstances: 1
-    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm db:generate && corepack pnpm --filter @matatu/shared-types build && corepack pnpm --filter @matatu/api build
+    buildCommand: corepack pnpm install --frozen-lockfile && corepack pnpm db:generate && corepack pnpm db:deploy && corepack pnpm --filter @matatu/shared-types build && corepack pnpm --filter @matatu/api build
     startCommand: corepack pnpm --filter @matatu/api start
     healthCheckPath: /api/v1/health/ready
     envVars:
