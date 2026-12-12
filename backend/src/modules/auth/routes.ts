@@ -78,6 +78,8 @@ authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) 
         select: { id: true }
       });
       if (!activeMembership) {
+        // Any membership row (even REJECTED/SUSPENDED) means the account was reviewed; the
+        // downstream membership guard decides access. Only an unprovisioned admin has none.
         const anyMembership = await prisma.membership.findFirst({ where: { userId: user.id }, select: { id: true } });
         if (!anyMembership) {
           throw new HttpError(403, "Your administrator account is waiting for Creator approval.", "ADMIN_SIGNUP_PENDING");

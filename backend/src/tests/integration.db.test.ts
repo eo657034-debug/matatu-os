@@ -23,6 +23,7 @@ const app = supertest(createApp());
 let dbAvailable = false;
 const password = "IntegrationTest-Passw0rd!";
 let integrationSaccoId: string | undefined;
+let integrationOtherSaccoId: string | undefined;
 const integrationUserIds: string[] = [];
 const integrationPaymentEventIds: string[] = [];
 
@@ -295,6 +296,13 @@ before(async () => {
     data: { id: `itest-other-${suffix}`, phone: `+254722222${suffix.slice(0, 4)}`, displayName: "ITest Other Admin", role: "SACCO_ADMIN", passwordHash }
   });
   integrationUserIds.push(otherAdminUser.id);
+  // otherAdmin is a real administrator of a *different* SACCO, so login succeeds and the
+  // tenant-isolation checks below prove cross-tenant denial rather than tripping the
+  // admin-signup gate (which only applies to admins with no membership row at all).
+  const otherSacco = await prisma.sacco.create({
+    data: { id: `itest-sacco-other-${suffix}`, name: "ITest Other SACCO", registration: `ITEST-OTHER-${suffix}`, active: true, plan: "BASIC" }
+  });
+  integrationOtherSaccoId = otherSacco.id;
   const passengerUser = await prisma.user.create({
     data: { id: `itest-pass-${suffix}`, phone: `254733333${randomUUID().replace(/\D/g, "").slice(0, 3).padEnd(3, "0")}`, displayName: "ITest Passenger", role: "PASSENGER", passwordHash }
   });
@@ -304,6 +312,7 @@ before(async () => {
   });
   integrationUserIds.push(driverUser.id);
   await prisma.membership.create({ data: { userId: adminUser.id, saccoId: sacco.id, status: "ACTIVE" } });
+  await prisma.membership.create({ data: { userId: otherAdminUser.id, saccoId: otherSacco.id, status: "ACTIVE" } });
   await prisma.membership.create({ data: { userId: driverUser.id, saccoId: sacco.id, status: "ACTIVE" } });
   const driver = await prisma.driver.create({ data: { userId: driverUser.id, licenseNo: `ITEST-LIC-${suffix}` } });
   const vehicle = await prisma.vehicle.create({
@@ -368,6 +377,11 @@ after(async () => {
       await prisma.financialLedgerEntry.deleteMany({ where: { saccoId } });
       await prisma.membership.deleteMany({ where: { saccoId } });
       await prisma.sacco.deleteMany({ where: { id: saccoId } });
+    }
+
+    if (integrationOtherSaccoId) {
+      await prisma.membership.deleteMany({ where: { saccoId: integrationOtherSaccoId } });
+      await prisma.sacco.deleteMany({ where: { id: integrationOtherSaccoId } });
     }
 
     if (integrationUserIds.length > 0) {
