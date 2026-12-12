@@ -38,6 +38,30 @@ function getLoginAttemptKey(ip: string | undefined, phone: string): string {
   return `${(ip ?? "unknown").trim()}:${normalizedPhone}`;
 }
 
+async function revokeReusedRefreshSession(presentedHash: string, ip: string | undefined, sessionId?: string): Promise<boolean> {
+  const reused = await prisma.session.findFirst({
+    where: { prevTokenHash: presentedHash, revokedAt: null, ...(sessionId ? { id: sessionId } : {}) }
+  });
+  if (!reused) return false;
+
+  const revoked = await prisma.session.updateMany({
+    where: { id: reused.id, prevTokenHash: presentedHash, revokedAt: null },
+    data: { revokedAt: new Date(), prevTokenHash: null }
+  });
+  if (revoked.count !== 1) return false;
+
+  await prisma.auditEvent.create({
+    data: {
+      actorId: reused.userId,
+      action: "TOKEN_REUSE_DETECTED",
+      entity: "Session",
+      entityId: reused.id,
+      metadata: { ip: ip ?? null }
+    }
+  });
+  return true;
+}
+
 export const authRouter: Router = Router();
 
 authRouter.use((_req, res, next) => {
@@ -70,21 +94,6 @@ authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) 
       await failedLoginAttempts.recordFailure(attemptKey);
       await observeLoginFailure(req.ip ?? "unknown");
       throw new HttpError(401, "Invalid phone number or password", "AUTH_INVALID");
-    }
-
-    if (user.role === "SACCO_ADMIN") {
-      const activeMembership = await prisma.membership.findFirst({
-        where: { userId: user.id, status: "ACTIVE" },
-        select: { id: true }
-      });
-      if (!activeMembership) {
-        // Any membership row (even REJECTED/SUSPENDED) means the account was reviewed; the
-        // downstream membership guard decides access. Only an unprovisioned admin has none.
-        const anyMembership = await prisma.membership.findFirst({ where: { userId: user.id }, select: { id: true } });
-        if (!anyMembership) {
-          throw new HttpError(403, "Your administrator account is waiting for Creator approval.", "ADMIN_SIGNUP_PENDING");
-        }
-      }
     }
 
     await failedLoginAttempts.clear(attemptKey);
@@ -132,33 +141,13 @@ authRouter.post("/refresh", validate(refreshSchema, "body"), async (req, res, ne
       // superseded on the last rotation, a stolen/rotated token is being
       // replayed: revoke the whole session and fail closed (token-theft
       // containment), then audit the reuse.
-      const reused = await prisma.session.findFirst({
-        where: { prevTokenHash: presentedHash, revokedAt: null }
-      });
-      if (reused) {
-        await prisma.session.update({ where: { id: reused.id }, data: { revokedAt: new Date(), prevTokenHash: null } });
-        await prisma.auditEvent.create({
-          data: {
-            actorId: reused.userId,
-            action: "TOKEN_REUSE_DETECTED",
-            entity: "Session",
-            entityId: reused.id,
-            metadata: { ip: req.ip ?? null }
-          }
-        });
+      if (await revokeReusedRefreshSession(presentedHash, req.ip)) {
         throw new HttpError(401, "Refresh token reuse detected. Please sign in again.", "SESSION_REUSE_DETECTED");
       }
       throw new HttpError(401, "Refresh token is invalid or expired", "SESSION_INVALID");
     }
     if (session.revokedAt || session.expiresAt <= new Date()) {
       throw new HttpError(401, "Refresh token is invalid or expired", "SESSION_INVALID");
-    }
-    if (session.user.role === "SACCO_ADMIN") {
-      const membership = await prisma.membership.findFirst({ where: { userId: session.userId }, select: { id: true } });
-      if (!membership) {
-        await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
-        throw new HttpError(403, "Your administrator account is waiting for Creator approval.", "ADMIN_SIGNUP_PENDING");
-      }
     }
     if (session.user.role === "CREATOR" && (!session.user.phoneHash || !isCreatorOwner(session.user.phoneHash))) {
       await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
@@ -173,10 +162,16 @@ authRouter.post("/refresh", validate(refreshSchema, "body"), async (req, res, ne
     const renewedExpiresAt = Date.now() + 1000 * 60 * 60 * 12;
     const absoluteExpiresAt = session.createdAt.getTime() + env.SESSION_ABSOLUTE_HOURS * 60 * 60 * 1000;
     const newExpiresAt = new Date(Math.min(renewedExpiresAt, absoluteExpiresAt));
-    await prisma.session.update({
-      where: { id: session.id },
-      data: { prevTokenHash: session.tokenHash, tokenHash: hashSessionToken(newRefreshToken), expiresAt: newExpiresAt }
+    const rotated = await prisma.session.updateMany({
+      where: { id: session.id, tokenHash: presentedHash, revokedAt: null, expiresAt: { gt: new Date() } },
+      data: { prevTokenHash: presentedHash, tokenHash: hashSessionToken(newRefreshToken), expiresAt: newExpiresAt }
     });
+    if (rotated.count !== 1) {
+      if (await revokeReusedRefreshSession(presentedHash, req.ip, session.id)) {
+        throw new HttpError(401, "Refresh token reuse detected. Please sign in again.", "SESSION_REUSE_DETECTED");
+      }
+      throw new HttpError(401, "Refresh token is invalid or expired", "SESSION_INVALID");
+    }
 
     const accessToken = await issueAccessToken(session.userId, session.user.role, session.id, newExpiresAt);
 

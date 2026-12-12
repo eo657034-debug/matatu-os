@@ -37,16 +37,6 @@ export const authenticate: RequestHandler = async (req: AuthenticatedRequest, _r
       await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
       throw new HttpError(401, "This Creator account is not permitted to sign in.", "CREATOR_OWNER_ONLY");
     }
-    if (session.user.role === "SACCO_ADMIN") {
-      // Any membership row (including a REJECTED one) marks the account as reviewed; only a
-      // brand-new, unprovisioned admin has no row at all and is still awaiting approval.
-      const membership = await prisma.membership.findFirst({ where: { userId: session.userId }, select: { id: true } });
-      if (!membership) {
-        await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
-        throw new HttpError(403, "Your administrator account is waiting for Creator approval.", "ADMIN_SIGNUP_PENDING");
-      }
-    }
-
     req.auth = { userId: payload.sub, role: payload.role, sessionId: session.id };
     next();
   } catch (error) {

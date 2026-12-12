@@ -88,8 +88,16 @@ test("Creator approval grants a SACCO only after review and rejection clears the
   reviewMarkerHashes.push(createHash("sha256").update(request.id).digest("hex"));
 
   const pendingLogin = await app.post("/api/v1/auth/login").send({ phone: applicant.phone, password });
-  assert.equal(pendingLogin.status, 403);
-  assert.equal(pendingLogin.body.error.code, "ADMIN_SIGNUP_PENDING");
+  assert.equal(pendingLogin.status, 200, JSON.stringify(pendingLogin.body));
+  const pendingSacco = await prisma.sacco.create({
+    data: { name: `${prefix} Pending`, registration: `${prefix}-pending` }
+  });
+  saccoIds.push(pendingSacco.id);
+  assert.equal(
+    (await app.get(`/api/v1/saccos/${pendingSacco.id}`).set(auth(pendingLogin.body.data.accessToken))).status,
+    403,
+    "a pending applicant can sign in but cannot access a SACCO before approval"
+  );
 
   const listed = await app.get("/api/v1/saccos/admin-signup-requests").set(auth(creatorToken));
   assert.equal(listed.status, 200, JSON.stringify(listed.body));

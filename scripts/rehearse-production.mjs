@@ -27,7 +27,6 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PrismaClient } from "@prisma/client";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const keep = process.argv.includes("--keep");
@@ -218,6 +217,8 @@ const proxySecurityHeaders = {
 async function main() {
   const tempDir = await mkdtemp(join(tmpdir(), "matatu-rehearsal-"));
   const baseUrl = new URL(baseDatabaseUrl());
+  run("Prisma client generation", "corepack", ["pnpm", "exec", "prisma", "generate", "--schema", "prisma/schema.prisma"]);
+  const { PrismaClient } = await import("@prisma/client");
   const databaseName = `matatu_os_rehearsal_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
   const runUrl = new URL(baseUrl);
   runUrl.pathname = `/${databaseName}`;
@@ -251,6 +252,8 @@ async function main() {
     apiPort = await freePort();
     tlsPort = await freePort();
     const apiOrigin = `https://${apiHost}:${tlsPort}`;
+    const phone = "+254700900001";
+    const password = `Rehearsal-${randomBytes(9).toString("hex")}`;
     const prodEnv = {
       ...cleanEnv(),
       NODE_ENV: "production",
@@ -260,6 +263,7 @@ async function main() {
       JWT_ISSUER: "matatu-os",
       JWT_AUDIENCE: "matatu-os-users",
       FIELD_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+      CREATOR_OWNER_PHONE: phone,
       WEB_ORIGIN: `https://${appHosts.admin}:${tlsPort}`,
       ADDITIONAL_WEB_ORIGINS: [appHosts.creator, appHosts.driver, appHosts.passenger].map((host) => `https://${host}:${tlsPort}`).join(","),
       TRUST_PROXY: "true",
@@ -291,8 +295,6 @@ async function main() {
 
     console.log("[rehearsal] creating the rehearsal account and tenant");
     fixturePath = resolve(root, "backend", ".rehearsal-fixture.ts");
-    const phone = "+254700900001";
-    const password = `Rehearsal-${randomBytes(9).toString("hex")}`;
     await writeFile(fixturePath, [
       'import { prisma } from "./src/db/prisma.js";',
       'import { hashPassword } from "./src/modules/auth/passwords.js";',

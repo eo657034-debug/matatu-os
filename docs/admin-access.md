@@ -1,37 +1,42 @@
-# SACCO Admin access and activation
+# SACCO Admin access and approval
 
-## Applicant flow
+## Current web-app flow
 
-1. In the SACCO Admin app, choose **Request Admin access** and submit your name, phone number, password, and SACCO registration details. Email is optional and is not used to approve or activate the account.
-2. The system creates an individual `SACCO_ADMIN` login account and a `PENDING` Admin application in one database transaction. The account has no SACCO membership and cannot access protected SACCO operations while the application is pending or rejected. Keep the request-status code.
-3. A platform Creator reviews the application. Approval creates or links the BASIC SACCO, records the Creator and timestamp, and creates an `INVITED` membership. Approval does not grant dashboard access.
-4. The Creator's authenticated dashboard displays a random, single-use activation code. Share it privately with the applicant. Codes expire after seven days; reissue revokes the previous code, and the Creator can revoke a code without issuing another.
-5. The applicant signs in using the password created during registration, enters the activation code, and submits it while authenticated. The server verifies the account, request, SACCO, status, expiry, and one-use state in a transaction. Only then does it mark the application `ACTIVATED` and the membership `ACTIVE`.
-6. After activation, the Admin can use the authorized SACCO dashboard and manage routine operations.
+1. In the Admin app, enter the applicant's name, Kenyan phone number, password, SACCO name, and registration.
+2. The app requests an SMS code and verifies it before creating the account. The code is valid for 10 minutes and is bound to the phone and submitted SACCO details.
+3. The application is created as `PENDING_APPROVAL`. It does not create a SACCO or grant a membership.
+4. A platform Creator reviews the request in the Creator app. Approval requires an authenticated Creator account and the configured step-up MFA policy.
+5. Approval creates a BASIC SACCO and an ACTIVE membership for the applicant in one transaction. The Admin can then sign in and use that SACCO dashboard. Rejection creates no SACCO membership; the applicant may submit a new request after rejection.
 
-No SMS, email, or other external delivery provider is used or required for application submission, Creator approval, activation-code delivery, or activation. The activation code is generated securely, only its hash is stored, and it is not returned by status or application-list endpoints. The only response that contains it is the authenticated Creator approval or reissue action.
+An unapproved Admin may sign in to check their account, but has no SACCO membership and receives `403 SACCO_ACCESS_DENIED` from tenant operations. The Creator's approval is audited. The legacy direct-provision endpoint `POST /api/v1/saccos` is retired and responds with `410 SACCO_REGISTRATION_REQUIRES_APPROVAL`.
 
 ## API contract
 
-- `POST /api/v1/admin-access/requests` — public, rate-limited applicant registration; requires a password.
-- `POST /api/v1/admin-access/status` — public request-status lookup; does not reveal the activation code.
-- `GET /api/v1/admin-access/requests` — authenticated Creator-only review queue.
-- `POST /api/v1/admin-access/requests/:requestId/approve` — authenticated Creator action with `staff.manage` step-up; returns the one-time code.
-- `POST /api/v1/admin-access/requests/:requestId/reject` — authenticated Creator action with `staff.manage` step-up.
-- `POST /api/v1/admin-access/requests/:requestId/invitation/reissue` and `/invitation/revoke` — authenticated Creator actions with `staff.manage` step-up; a reissue returns a new one-time code and invalidates the previous code.
-- `POST /api/v1/admin-access/activate` — authenticated `SACCO_ADMIN` action; atomically consumes the code and activates the matching membership.
+- `POST /api/v1/auth/admin/register/code` — public, rate-limited SMS challenge request.
+- `POST /api/v1/auth/admin/register` — public, rate-limited OTP verification and pending application creation; returns `PENDING_APPROVAL`, not a session.
+- `GET /api/v1/saccos/admin-signup-requests` — authenticated Creator-only pending review queue.
+- `POST /api/v1/saccos/:userId/admin-signup-approval` — Creator-only approval with `platform.provision` step-up; creates the BASIC SACCO and active membership.
+- `POST /api/v1/saccos/:userId/admin-signup-rejection` — Creator-only rejection with `platform.provision` step-up.
 
-Generic public staff-invite preview and acceptance reject activation codes linked to a registered Admin application. This prevents a second, unauthenticated route from activating the account. Other staff invites are separate from this Admin application workflow.
+## SMS and production setup
 
-## Security and operations
+- Configure `AT_API_KEY` and `AT_USERNAME` for Africa's Talking on the API service. `AT_SENDER_ID` is optional and depends on the provider account.
+- If SMS is not configured, both Admin and Passenger code-request endpoints fail closed with `503 SMS_NOT_CONFIGURED`; the app must not treat a queued message as delivered.
+- Keep the API background worker running so queued messages can be sent, and verify delivery to real Kenyan numbers in staging before launch.
+- Set `CREATOR_OWNER_PHONE` to the platform owner's Kenyan number. Production startup requires it to restrict Creator sign-in.
+- Set `MFA_REQUIRED_ROLES=CREATOR,SACCO_ADMIN` only after the Creator and Admin accounts can enroll and complete step-up. See the [production go-live checklist](production-go-live-checklist.md).
 
-- Account identity is bound to the application by `userId`; the activation invite is related to the exact application and SACCO. A code submitted by a different signed-in account is rejected without consuming it.
-- The database migration is forward-only and adds nullable relations for existing rows. It does not reset or delete application, account, invitation, or operational data. A legacy pending request without a linked account cannot be approved. A Creator must reject that legacy row first; the applicant can then submit a new application without the old pending row blocking registration.
-- Pending, rejected, suspended, or removed accounts do not have an `ACTIVE` membership. Protected SACCO APIs continue to enforce role and tenant membership on the server.
-- Activation, membership transition, request status, and audit record commit in a single transaction. Duplicate and concurrent use cannot activate more than once.
-- Apply checked-in migrations only after confirming the target source/schema compatibility and a protected database backup. This documentation does not claim that a production migration or deployment has been run.
-- Password recovery and other staff invitation workflows are separate. Do not reuse this approval activation code for those workflows.
+## Legacy Admin access endpoints
+
+The API retains the earlier request-code and activation workflow for compatibility; the current Admin and Creator web apps use the OTP approval flow above.
+
+- `POST /api/v1/admin-access/requests` creates a legacy Admin request and returns a private status code.
+- `POST /api/v1/admin-access/status` checks the request without revealing an activation code.
+- `GET /api/v1/admin-access/requests` and the approve/reject actions are Creator-only. Approval creates an `INVITED` membership and a one-time activation code; the applicant signs in and activates that code to become an active member.
+- Legacy approval, reissue, and revoke actions require Creator step-up for `staff.manage`. Codes are single-use, hashed at rest, and are not sent through SMS.
+
+Do not use a legacy activation code with the generic staff-invite preview or acceptance routes. Those routes reject codes linked to a registered Admin application.
 
 ## Verification
 
-The database-backed integration test covers account creation, pending dashboard denial, Creator approval, code hashing, authenticated activation, wrong-account use, expiry, revocation, replay, and the resulting active SACCO membership and dashboard access. Tests that require PostgreSQL must run only against a disposable or explicitly designated test database, never a production database.
+The database-backed tests cover OTP signup, duplicate phone normalization, Creator approval and rejection, pending tenant-access denial, legacy activation, expiry, revocation, replay, and the resulting membership state. Run them with `corepack pnpm test:isolated`, which creates and drops a throwaway PostgreSQL database. Never point database integration tests at production data.

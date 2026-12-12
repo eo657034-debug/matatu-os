@@ -13,7 +13,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PrismaClient } from "@prisma/client";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -47,6 +46,9 @@ function run(label, command, args) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${label} failed with exit code ${result.status ?? "unknown"}`);
 }
+
+run("Prisma client generation", "corepack", ["pnpm", "exec", "prisma", "generate", "--schema", "prisma/schema.prisma"]);
+const { PrismaClient } = await import("@prisma/client");
 
 const admin = new PrismaClient({ datasourceUrl: adminUrl.toString() });
 let exitCode = 1;

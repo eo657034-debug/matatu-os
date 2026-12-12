@@ -90,7 +90,7 @@ before(async () => {
 
 beforeEach(async () => {
   if (!dbAvailable) return;
-  const testScopes = ["invites", "admin-access-request", "admin-access-status", "password-reset", "admin-access-invitation"]
+  const testScopes = ["invites", "admin-access-request", "admin-access-status", "password-reset", "admin-access-invitation", "admin-access-activation"]
     .map(scope => `${scope}:${process.pid}`);
   await prisma.rateLimitBucket.deleteMany({ where: { scope: { in: testScopes } } });
 });
@@ -150,23 +150,28 @@ function activationToken(invitationUrl: string): string {
   return token;
 }
 
-async function requestAndApproveAdmin(name: string, phone: string) {
+async function requestAndApproveAdmin(name: string, phone: string, registration = `${prefix}-REG`.toUpperCase()) {
   const request = await app.post("/api/v1/admin-access/requests").send({
     name,
     phone,
     password,
     saccoName: "Staff ITest SACCO",
-    saccoRegistration: `${prefix}-REG`.toUpperCase()
+    saccoRegistration: registration
   });
   assert.equal(request.status, 201, JSON.stringify(request.body));
   const accessRequest = await prisma.adminAccessRequest.findFirstOrThrow({
-    where: { phoneHash: blindIndexPhone(phone) }
+    where: { phoneHash: blindIndexPhone(phone), saccoRegistration: registration }
   });
   assert.ok(accessRequest.userId);
   userIds.push(accessRequest.userId);
-  const accountToken = await login(phone);
   const approved = await app.post(`/api/v1/admin-access/requests/${accessRequest.id}/approve`).set(auth(creatorToken)).send({});
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const reviewedRequest = await prisma.adminAccessRequest.findUniqueOrThrow({
+    where: { id: accessRequest.id },
+    select: { saccoId: true }
+  });
+  if (reviewedRequest.saccoId) additionalSaccoIds.push(reviewedRequest.saccoId);
+  const accountToken = await login(phone);
   return { accessRequest, approved, accountToken };
 }
 
@@ -226,7 +231,11 @@ databaseTest("an Admin registers a SACCO and Creator approval creates its BASIC 
     });
     assert.equal(applicant.role, "SACCO_ADMIN");
     assert.deepEqual(applicant.memberships, [], "pending applicants have no SACCO membership");
-    const applicantToken = await login(phones.admin);
+    const pendingLogin = await app.post("/api/v1/auth/login").send({ phone: phones.admin, password });
+    assert.equal(pendingLogin.status, 200, JSON.stringify(pendingLogin.body));
+    const pendingRefresh = await app.post("/api/v1/auth/refresh").send({ refreshToken: pendingLogin.body.data.refreshToken });
+    assert.equal(pendingRefresh.status, 200, JSON.stringify(pendingRefresh.body));
+    const applicantToken = pendingRefresh.body.data.accessToken as string;
     adminToken = applicantToken;
     const pendingProtectedSacco = await prisma.sacco.create({
       data: { name: "Pending Isolation ITest SACCO", registration: `${prefix}-PENDING-PROTECTED`.toUpperCase(), active: true }
@@ -515,7 +524,7 @@ databaseTest("Creator-approved Admin access activates without SMS, then supports
   assert.equal(resetRequested.status, 202);
   assert.equal("code" in resetRequested.body.data, false);
   const resetToken = await prisma.passwordResetToken.findFirstOrThrow({
-    where: { userId: activated.body.data.user.id, usedAt: null },
+    where: { userId: accessRequest.userId!, usedAt: null },
     orderBy: { createdAt: "desc" }
   });
   const resetMessage = await prisma.outboxMessage.findUniqueOrThrow({ where: { dedupeKey: `password-reset:${resetToken.id}` } });
@@ -534,6 +543,7 @@ databaseTest("Creator-approved Admin access activates without SMS, then supports
   assert.equal(oldPasswordLogin.status, 401);
   const newPasswordLogin = await app.post("/api/v1/auth/login").send({ phone, password: newPassword });
   assert.equal(newPasswordLogin.status, 200);
+  adminToken = newPasswordLogin.body.data.accessToken as string;
 
   const recoveryPath = `/api/v1/admin-access/requests/${accessRequest.id}/password-reset/link`;
   assert.equal((await app.post(recoveryPath).send({})).status, 401);
@@ -548,7 +558,7 @@ databaseTest("Creator-approved Admin access activates without SMS, then supports
   assert.ok(recoveryTokenRow.expiresAt.getTime() - Date.now() <= 30 * 60 * 1000);
   assert.equal("token" in recoveryLinkResponse.body.data, false);
   assert.ok(await prisma.auditEvent.findFirst({
-    where: { action: "AUTH_PASSWORD_RESET_LINK_ISSUED", entityId: activated.body.data.user.id }
+    where: { action: "AUTH_PASSWORD_RESET_LINK_ISSUED", entityId: accessRequest.userId! }
   }));
   const recoveredPassword = "Creator-Recovered-Admin-Password-2026!";
   const recovered = await app.post("/api/v1/admin-access/password-reset/confirm").send({
@@ -562,11 +572,14 @@ databaseTest("Creator-approved Admin access activates without SMS, then supports
     code: recoveryToken,
     password
   })).status, 400, "Creator recovery links can be used once");
-  assert.equal((await app.post("/api/v1/auth/login").send({ phone, password: recoveredPassword })).status, 200);
+  const recoveredLogin = await app.post("/api/v1/auth/login").send({ phone, password: recoveredPassword });
+  assert.equal(recoveredLogin.status, 200);
+  adminToken = recoveredLogin.body.data.accessToken as string;
 
   const unknownReset = await app.post("/api/v1/admin-access/password-reset/request").send({ phone: "+254700000000" });
   assert.equal(unknownReset.status, 202);
   assert.deepEqual(unknownReset.body.data, resetRequested.body.data, "recovery response must not reveal whether the account exists");
+  adminToken = await login(phones.admin);
 });
 
 databaseTest("two Admins can sign in and use their own SACCO dashboards concurrently", async () => {
@@ -631,7 +644,8 @@ databaseTest("Admin activation links expire and revoked links cannot be previewe
   if (!dbAvailable || !saccoId) return;
 
   const expiredPhone = `+254792${digits()}`;
-  const { accessRequest: expiredRequest, approved: expiredApproval, accountToken: expiredAccountToken } = await requestAndApproveAdmin("Expired ITest Admin", expiredPhone);
+  const { accessRequest: expiredRequest, approved: expiredApproval, accountToken: expiredAccountToken } =
+    await requestAndApproveAdmin("Expired ITest Admin", expiredPhone, `${prefix}-EXPIRED`.toUpperCase());
   const expiredCode = activationCode(expiredApproval.body.data.activationCode);
   const expiredRow = await prisma.adminAccessRequest.findUniqueOrThrow({ where: { id: expiredRequest.id } });
   assert.ok(expiredRow.activationInviteId);
@@ -647,7 +661,8 @@ databaseTest("Admin activation links expire and revoked links cannot be previewe
   assert.equal(expiredAccept.status, 404);
 
   const revokedPhone = `+254791${digits()}`;
-  const { accessRequest: revokedRequest, approved: revokedApproval, accountToken: revokedAccountToken } = await requestAndApproveAdmin("Revoked ITest Admin", revokedPhone);
+  const { accessRequest: revokedRequest, approved: revokedApproval, accountToken: revokedAccountToken } =
+    await requestAndApproveAdmin("Revoked ITest Admin", revokedPhone, `${prefix}-REVOKED`.toUpperCase());
   const revokedCode = activationCode(revokedApproval.body.data.activationCode);
   assert.equal((await app.post(`/api/v1/admin-access/requests/${revokedRequest.id}/invitation/revoke`).send({})).status, 401);
   assert.equal((await app.post(`/api/v1/admin-access/requests/${revokedRequest.id}/invitation/revoke`).set(auth(revokedAccountToken)).send({})).status, 403);

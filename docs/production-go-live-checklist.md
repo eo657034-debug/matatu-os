@@ -16,12 +16,16 @@ This is the next operational procedure to move Matatu OS from a validated codeba
 - Set `WEB_ORIGIN` to the exact production admin origin.
 - Set `ADDITIONAL_WEB_ORIGINS` to the exact creator, driver, and passenger origins.
 - Set `PUBLIC_API_BASE_URL` to the HTTPS public API origin that Daraja can reach.
+- Set `CREATOR_OWNER_PHONE` to the platform owner's Kenyan phone number; production startup fails without it.
+- Configure `AT_API_KEY` and `AT_USERNAME` for Africa's Talking (`AT_SENDER_ID` is optional). Admin and Passenger OTP signup fail closed with `503` until SMS is configured; verify delivery to real phones before launch.
 - Set `TRUST_PROXY` explicitly: `true` means exactly one trusted hop (the reference Caddy deployment), a number sets an explicit hop count, and `false` is only for clients connecting directly. Production startup fails when it is unset, and the API normalises `true` to one hop so a spoofed `X-Forwarded-For` cannot escape per-IP rate limits.
 - Ensure `MFA_REQUIRED_ROLES=CREATOR,SACCO_ADMIN`.
+- Ensure Creator and Admin accounts have enrolled authenticators and can complete step-up before enabling those roles.
 - Leave `AI_PROVIDER=none` unless the in-app assistant is wanted; if it is, set
   `AI_API_KEY` and `AI_MODEL`, keep `AI_DAILY_MESSAGES` sane, and walk the checks in
   `docs/assistant.md` (reads, a payout card, and the authenticator refusal).
 - Set `PAYOUT_MODE=disabled` until the live payout path is validated.
+- The current Render Blueprint uses Free API and PostgreSQL plans; they can spin down and cause cold starts. Choose and approve a suitable paid plan before promising production availability.
 - Set `SUBSCRIPTION_CALLBACK_URL` to the public HTTPS subscription callback (or rely on `PUBLIC_API_BASE_URL`) and give it a `SUBSCRIPTION_CALLBACK_TOKEN` (or keep `MPESA_CALLBACK_TOKEN`). A distinct token is recommended. See `docs/subscriptions.md`.
 
 ## 3. Payment readiness
@@ -54,6 +58,7 @@ This is the next operational procedure to move Matatu OS from a validated codeba
 - Run `corepack pnpm rehearse:production` locally: it builds the API and all four bundles, applies migrations to a throwaway database, starts the API with `NODE_ENV=production` behind a local TLS proxy, and checks headers, CORS, login/refresh, metrics auth, callback auth, and the PWA shells. It never touches `DATABASE_URL` data and drops its own database afterwards.
 - Check `/api/v1/health/live` and `/api/v1/health/ready`.
 - Validate login, refresh, booking, and payment flows with a real staging or production-like tenant.
+- Exercise Admin OTP signup, Creator approval, Admin sign-in, and Passenger OTP signup with real test phones and the production SMS provider.
 - Verify the driver GPS route on a physical device before rollout.
 
 ## 6. Deployment cutover gate
@@ -62,9 +67,11 @@ Only proceed to live traffic when all of the following are true:
 
 - production secrets are populated and non-placeholder
 - HTTPS and exact allowed origins are configured
+- Creator owner and SMS provider settings are present; test messages are delivered
 - MFA enforcement is enabled
 - payment callbacks are verified in staging
 - database migrations are applied and the database is backed up
+- the Render service plan meets the agreed availability and cost requirements
 - the app builds and the API starts cleanly
 
 This checklist reflects the current repository hardening rules and is the operational next step before real-world deployment.
