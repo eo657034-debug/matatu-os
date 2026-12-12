@@ -25,6 +25,7 @@ function loadProductionConfig(overrides: Record<string, string | null> = {}) {
     DATABASE_URL: "postgresql://ci:ci@127.0.0.1:5432/matatu_os_test?schema=public",
     JWT_SECRET: "integration-only-production-secret-0123456789",
     FIELD_ENCRYPTION_KEY: validKey,
+    CREATOR_OWNER_PHONE: "254700000001",
     WEB_ORIGIN: "https://admin.example.com",
     ADDITIONAL_WEB_ORIGINS: "https://creator.example.com",
     PUBLIC_API_BASE_URL: "https://api.example.com",
@@ -73,6 +74,13 @@ test("production config rejects an encryption key that is not 64 hex characters"
   assert.ifError(result.error);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /FIELD_ENCRYPTION_KEY/);
+});
+
+test("production config requires the Creator owner phone allowlist", () => {
+  const result = loadProductionConfig({ CREATOR_OWNER_PHONE: null });
+  assert.ifError(result.error);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /CREATOR_OWNER_PHONE must be set in production/);
 });
 
 test("production config refuses to guess the proxy topology", () => {

@@ -7,7 +7,7 @@ import { authenticate, type AuthenticatedRequest, requireRoles, requireSaccoMemb
 import { requireSaccoFeature } from "../auth/entitlements.js";
 import { publishSaccoEvent } from "../../realtime/socket.js";
 import { recordAudit } from "../audit/audit.js";
-import { isLocationFresh } from "./freshness.js";
+import { isGpsBatchSampleAcceptable, isLocationFresh } from "./freshness.js";
 import { computeTripProgress } from "../operations/progress.js";
 
 const locationSchema = z.object({
@@ -71,6 +71,7 @@ trackingRouter.post("/location", authenticate, requireSaccoMembership, requireRo
     const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, vehicleId: true, status: true } });
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
     await assertTrackingDriver(req.auth!.userId, req.auth!.role, trip);
+    if (trip.status !== "IN_TRANSIT") throw new HttpError(409, "GPS updates are accepted only while the trip is in transit", "TRIP_NOT_IN_TRANSIT");
     const existing = await prisma.tripLocation.findUnique({ where: { clientEventId: input.clientEventId } });
     if (existing) {
       if (existing.tripId !== tripId) throw new HttpError(409, "Client event ID was already used for another trip", "GPS_EVENT_REUSED");
@@ -102,38 +103,45 @@ trackingRouter.post("/location/batch", authenticate, requireSaccoMembership, req
 
     const trip = await prisma.trip.findFirst({ where: { id: tripId, saccoId }, select: { id: true, driverId: true, vehicleId: true, status: true } });
     if (!trip) throw new HttpError(404, "Trip not found", "TRIP_NOT_FOUND");
-    if (["COMPLETED", "CANCELLED"].includes(trip.status)) throw new HttpError(409, "GPS updates are not accepted for a finished trip", "TRIP_NOT_ACTIVE");
+    if (trip.status !== "IN_TRANSIT") throw new HttpError(409, "GPS updates are accepted only while the trip is in transit", "TRIP_NOT_IN_TRANSIT");
 
     await assertTrackingDriver(req.auth!.userId, req.auth!.role, trip);
     if (req.auth!.role === "RELIEF_DRIVER") await recordReliefTakeoverOnce(String(saccoId), tripId, trip.driverId, req.auth!.userId);
 
     const { locations } = batchLocationSchema.parse(req.body);
-    const latestBeforeBatch = await prisma.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });
+    // Lock the trip while accepting a batch so two phones cannot insert an
+    // older batch after a newer point has already become the latest location.
+    const batch = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Trip" WHERE "id" = ${tripId} FOR UPDATE`;
+      const latestBeforeBatch = await tx.tripLocation.findFirst({ where: { tripId }, orderBy: { recordedAt: "desc" } });
+      const sorted = [...locations].sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
 
-    // Sort ascending by recordedAt so history is inserted in chronological sequence
-    const sorted = [...locations].sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+      let insertedCount = 0;
+      let latestInsertedLocation: any = null;
 
-    let insertedCount = 0;
-    let latestInsertedLocation: any = null;
+      for (const item of sorted) {
+        if (!isGpsBatchSampleAcceptable(item.recordedAt, latestBeforeBatch?.recordedAt ?? null)) continue;
 
-    for (const item of sorted) {
-      if (item.recordedAt.getTime() > Date.now() + MAX_FUTURE_MS) continue;
+        const existing = await tx.tripLocation.findUnique({ where: { clientEventId: item.clientEventId } });
+        if (existing) continue;
 
-      const existing = await prisma.tripLocation.findUnique({ where: { clientEventId: item.clientEventId } });
-      if (existing) continue;
+        const { accuracyM, ...locationInput } = item;
+        const created = await tx.tripLocation.create({
+          data: {
+            tripId,
+            ...locationInput,
+            ...(accuracyM !== undefined ? { accuracyM } : {})
+          }
+        });
 
-      const { accuracyM, ...locationInput } = item;
-      const created = await prisma.tripLocation.create({
-        data: {
-          tripId,
-          ...locationInput,
-          ...(accuracyM !== undefined ? { accuracyM } : {})
-        }
-      });
+        insertedCount++;
+        latestInsertedLocation = created;
+      }
 
-      insertedCount++;
-      latestInsertedLocation = created;
-    }
+      return { latestBeforeBatch, insertedCount, latestInsertedLocation };
+    }, { isolationLevel: "Serializable" });
+
+    const { latestBeforeBatch, insertedCount, latestInsertedLocation } = batch;
 
     if (latestInsertedLocation && (!latestBeforeBatch || latestInsertedLocation.recordedAt > latestBeforeBatch.recordedAt)) {
       publishSaccoEvent(String(saccoId), "tracking:location", {

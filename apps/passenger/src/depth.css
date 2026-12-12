@@ -173,6 +173,28 @@ body {
   box-shadow: 0 1px 0 #03372c, 0 4px 10px rgba(4, 60, 45, .26);
 }
 
+.login button.signup-link,
+.login button.signup-link:hover:not(:disabled),
+.login button.signup-link:active:not(:disabled) {
+  min-height: 40px;
+  margin: 8px 0 0;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--emerald);
+  font-size: 12px;
+  font-weight: 750;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transform: none;
+}
+
+.login button.signup-link:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 2px;
+}
+
 .login .error {
   display: block;
   margin-top: 14px;

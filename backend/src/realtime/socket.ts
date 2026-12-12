@@ -1,12 +1,26 @@
 import type { Server as HttpServer } from "node:http";
 import { Server } from "socket.io";
+import { createAdapter } from "@socket.io/redis-adapter";
+import { createClient } from "redis";
 import { env } from "../config/env.js";
 import { isPrivateNetworkOrigin } from "../config/origins.js";
 import { prisma } from "../db/prisma.js";
 import { verifyAccessToken } from "../modules/auth/tokens.js";
+import { isSessionPastAbsoluteLifetime } from "../modules/auth/middleware.js";
 
 type SocketAuth = { userId: string; role: string; sessionId: string };
 let realtimeServer: Server | undefined;
+let redisPubClient: ReturnType<typeof createClient> | undefined;
+let redisSubClient: ReturnType<typeof createClient> | undefined;
+
+export async function closeRealtimeRedis(): Promise<void> {
+  await Promise.allSettled([
+    redisPubClient?.isOpen ? redisPubClient.quit() : Promise.resolve(),
+    redisSubClient?.isOpen ? redisSubClient.quit() : Promise.resolve()
+  ]);
+  redisPubClient = undefined;
+  redisSubClient = undefined;
+}
 
 export function createRealtimeServer(httpServer: HttpServer) {
   const allowedOrigins = [
@@ -26,6 +40,19 @@ export function createRealtimeServer(httpServer: HttpServer) {
   });
   realtimeServer = io;
 
+  if (env.REDIS_URL) {
+    redisPubClient = createClient({ url: env.REDIS_URL });
+    redisSubClient = redisPubClient.duplicate();
+    Promise.all([redisPubClient.connect(), redisSubClient.connect()])
+      .then(() => {
+        io.adapter(createAdapter(redisPubClient!, redisSubClient!));
+        console.log("[Realtime] Socket.IO Redis adapter connected");
+      })
+      .catch((error) => {
+        console.error("[Realtime] Socket.IO Redis adapter failed to connect", error instanceof Error ? error.name : "UNKNOWN");
+      });
+  }
+
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token as string | undefined;
@@ -33,7 +60,7 @@ export function createRealtimeServer(httpServer: HttpServer) {
       const { payload } = await verifyAccessToken(token);
       if (typeof payload.sub !== "string" || typeof payload.sid !== "string" || typeof payload.role !== "string") return next(new Error("Invalid authentication token"));
       const session = await prisma.session.findUnique({ where: { id: payload.sid } });
-      if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt <= new Date()) return next(new Error("Session expired or revoked"));
+      if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt <= new Date() || isSessionPastAbsoluteLifetime(session)) return next(new Error("Session expired or revoked"));
       socket.data.auth = { userId: payload.sub, role: payload.role, sessionId: session.id } satisfies SocketAuth;
       next();
     } catch {

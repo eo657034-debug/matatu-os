@@ -883,6 +883,7 @@ export interface StaffInviteSummary {
 }
 
 export interface StaffInviteCreated extends StaffInviteSummary {
+  token: string;
   /** True when the invite SMS was durably queued for delivery. */
   smsQueued: boolean;
   /** Present only in the authenticated invite-creation response when SMS was not queued. */

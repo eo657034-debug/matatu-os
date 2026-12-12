@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { prisma } from "./db/prisma.js";
-import { createRealtimeServer } from "./realtime/socket.js";
+import { closeRealtimeRedis, createRealtimeServer } from "./realtime/socket.js";
 import { startBackgroundJobs, stopBackgroundJobs } from "./jobs/scheduler.js";
 import { startHoldExpirationWorker } from "./modules/bookings/expirationWorker.js";
 
@@ -39,6 +39,7 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
 
   stopBackgroundJobs();
   realtime.close();
+  await closeRealtimeRedis();
   httpServer.closeIdleConnections();
   await new Promise<void>((resolve) => httpServer.close(() => resolve()));
   await prisma.$disconnect();
