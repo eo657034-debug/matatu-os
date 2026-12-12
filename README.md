@@ -46,6 +46,10 @@ Open the apps locally:
 
 The API is available at `http://127.0.0.1:8080` and the role-based app namespaces are exposed as `/api/creator`, `/api/admin`, `/api/driver`, and `/api/passenger` in addition to the stable `/api/v1` routes. Development mode permits the local browser apps and the legacy loopback test ports for compatibility while the deployment configuration stays locked to `WEB_ORIGIN` plus any comma-separated `ADDITIONAL_WEB_ORIGINS` (creator, driver and passenger consoles).
 
+### Horizontal realtime deployment
+
+Set `REDIS_URL=redis://...` on every API instance to share Socket.IO room events across restarts and replicas. One Redis backplane also prevents a GPS or booking update published by one instance from being invisible to passengers connected to another. The API remains usable with `REDIS_URL` blank for a single-instance deployment, and PostgreSQL polling endpoints continue to provide recovery snapshots.
+
 ### Installable browser and Windows apps
 
 Each browser dashboard is an installable PWA with its own name, icon, and standalone window. Start the local apps with `pnpm dev:all`, then open each URL above in Microsoft Edge and choose **Settings and more → Apps → Install this site as an app**, or use the **Get the app** card on each sign-in screen. Repeat for each dashboard to add four separate apps to Windows.

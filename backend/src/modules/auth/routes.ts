@@ -11,6 +11,9 @@ import { DurableLoginAttemptTracker } from "./durableAttempts.js";
 import { observeLoginFailure } from "../../security/anomaly.js";
 import { mfaRouter } from "./mfa/routes.js";
 import { invitesRouter } from "./invites.js";
+import { passengerRegistrationRouter } from "./passengerRegistration.js";
+import { adminRegistrationRouter } from "./adminRegistration.js";
+import { isCreatorOwner } from "./creatorAccess.js";
 
 const loginSchema = z.object({
   phone: z.string().min(9).max(20),
@@ -44,6 +47,8 @@ authRouter.use((_req, res, next) => {
 
 authRouter.use("/mfa", mfaRouter);
 authRouter.use("/invites", invitesRouter);
+authRouter.use("/passenger", passengerRegistrationRouter);
+authRouter.use("/admin", adminRegistrationRouter);
 
 authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) => {
   try {
@@ -60,6 +65,24 @@ authRouter.post("/login", validate(loginSchema, "body"), async (req, res, next) 
       await failedLoginAttempts.recordFailure(attemptKey);
       await observeLoginFailure(req.ip ?? "unknown");
       throw new HttpError(401, "Invalid phone number or password", "AUTH_INVALID");
+    }
+    if (user.role === "CREATOR" && (!user.phoneHash || !isCreatorOwner(user.phoneHash))) {
+      await failedLoginAttempts.recordFailure(attemptKey);
+      await observeLoginFailure(req.ip ?? "unknown");
+      throw new HttpError(401, "Invalid phone number or password", "AUTH_INVALID");
+    }
+
+    if (user.role === "SACCO_ADMIN") {
+      const activeMembership = await prisma.membership.findFirst({
+        where: { userId: user.id, status: "ACTIVE" },
+        select: { id: true }
+      });
+      if (!activeMembership) {
+        const anyMembership = await prisma.membership.findFirst({ where: { userId: user.id }, select: { id: true } });
+        if (!anyMembership) {
+          throw new HttpError(403, "Your administrator account is waiting for Creator approval.", "ADMIN_SIGNUP_PENDING");
+        }
+      }
     }
 
     await failedLoginAttempts.clear(attemptKey);
@@ -100,7 +123,7 @@ authRouter.post("/refresh", validate(refreshSchema, "body"), async (req, res, ne
     const presentedHash = hashSessionToken(refreshToken);
     const session = await prisma.session.findFirst({
       where: { tokenHash: presentedHash },
-      include: { user: { select: { role: true } } }
+      include: { user: { select: { role: true, phoneHash: true } } }
     });
     if (!session) {
       // The presented token is not the current one. If it matches the hash we
@@ -127,6 +150,17 @@ authRouter.post("/refresh", validate(refreshSchema, "body"), async (req, res, ne
     }
     if (session.revokedAt || session.expiresAt <= new Date()) {
       throw new HttpError(401, "Refresh token is invalid or expired", "SESSION_INVALID");
+    }
+    if (session.user.role === "SACCO_ADMIN") {
+      const membership = await prisma.membership.findFirst({ where: { userId: session.userId }, select: { id: true } });
+      if (!membership) {
+        await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+        throw new HttpError(403, "Your administrator account is waiting for Creator approval.", "ADMIN_SIGNUP_PENDING");
+      }
+    }
+    if (session.user.role === "CREATOR" && (!session.user.phoneHash || !isCreatorOwner(session.user.phoneHash))) {
+      await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+      throw new HttpError(401, "This Creator account is not permitted to sign in.", "CREATOR_OWNER_ONLY");
     }
     if (isSessionPastAbsoluteLifetime(session)) {
       await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });

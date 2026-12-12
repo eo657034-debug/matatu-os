@@ -87,6 +87,28 @@ app itself guides the install.
 - **In-app card:** the sign-in screen and the settings/help section of each app
   show **Get the app** with the correct instructions for the device in use.
 
+### Account access and sign-up
+
+In Matatu GO, choose **Create an account**, enter a Kenyan mobile number, and
+verify the SMS code before choosing a name and password. Sign-up requires the
+API's Africa's Talking SMS service to be configured; it will not create an
+account if a verification message cannot be queued. A verified passenger
+number can also set a password for an existing passenger identity.
+
+The SACCO Admin sign-in screen accepts verified sign-up requests with the
+applicant's SACCO name and registration. The request creates no workspace
+access until the platform Creator approves it; approval creates a BASIC SACCO
+workspace. Production requires the Creator to complete an MFA step-up to
+approve or reject a request. SMS configuration is required for verification.
+
+Driver and crew accounts remain invite-only: an authorized SACCO operator
+issues a staff invite, which the recipient activates in the Driver app. Creator
+registration is closed. In staging and production, set `CREATOR_OWNER_PHONE`
+in the API environment to the existing platform Creator owner's Kenyan phone
+number; startup fails closed if this allowlist is missing. Set the same value
+in development to enforce the owner-only login there too. Do not put the
+owner's password or verification code in configuration.
+
 Installed apps run in their own window without browser chrome. They still need
 the API and database to be online for bookings, tickets and manifests.
 

@@ -2,6 +2,52 @@ import type { AccountErasureResult, ApiEnvelope, BoardingPassSummary, BoardingVe
 
 export { explainError } from "./friendly.js";
 
+export interface StoredApiSession {
+  accessToken: string;
+  expiresAt?: string;
+  user?: UserSummary;
+}
+
+function browserSessionStorage(): Storage | null {
+  if (typeof sessionStorage === "undefined") return null;
+  return sessionStorage;
+}
+
+export function startSession(api: MatatuApiClient, key: string, session: StoredApiSession): void {
+  api.setToken(session.accessToken);
+  browserSessionStorage()?.setItem(key, JSON.stringify(session));
+}
+
+export function resumeSession(api: MatatuApiClient, key: string): boolean {
+  const raw = browserSessionStorage()?.getItem(key);
+  if (!raw) return false;
+  try {
+    const session = JSON.parse(raw) as StoredApiSession;
+    if (!session.accessToken) return false;
+    api.setToken(session.accessToken);
+    return true;
+  } catch {
+    browserSessionStorage()?.removeItem(key);
+    return false;
+  }
+}
+
+export function endSession(api: MatatuApiClient, key: string): void {
+  api.setToken(undefined);
+  browserSessionStorage()?.removeItem(key);
+}
+
+export function sessionToken(key: string): string | null {
+  const raw = browserSessionStorage()?.getItem(key);
+  if (!raw) return null;
+  try {
+    const session = JSON.parse(raw) as StoredApiSession;
+    return session.accessToken || null;
+  } catch {
+    return null;
+  }
+}
+
 export class ApiClientError extends Error {
   constructor(
     public readonly status: number,

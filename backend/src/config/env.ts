@@ -34,6 +34,11 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   JWT_SECRET: z.string().min(32).refine((value) => !isPlaceholderSecret(value), "JWT_SECRET must be a unique secret that is not a placeholder"),
   FIELD_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, "FIELD_ENCRYPTION_KEY must be a unique 32-byte secret encoded as 64 hexadecimal characters"),
+  CREATOR_OWNER_PHONE: z.string().trim().optional().transform((value) => value || undefined).refine((value) => {
+    if (!value) return true;
+    const digits = value.replace(/\D/g, "");
+    return (digits.startsWith("254") && digits.length === 12) || (digits.startsWith("0") && digits.length === 10);
+  }, "CREATOR_OWNER_PHONE must be a valid Kenyan mobile number"),
   JWT_ISSUER: z.string().min(1).default("matatu-os"),
   JWT_AUDIENCE: z.string().min(1).default("matatu-os-users"),
   JWT_PREVIOUS_SECRETS: z
@@ -114,6 +119,8 @@ const envSchema = z.object({
   PAYOUT_DAILY_LIMIT_MINOR: z.coerce.number().int().positive().optional(),
   PAYOUT_APPROVAL_THRESHOLD_MINOR: z.coerce.number().int().nonnegative().optional(),
   SESSION_ABSOLUTE_HOURS: z.coerce.number().int().positive().max(24 * 30).default(168),
+  // Optional shared backplane for Socket.IO across multiple API instances.
+  REDIS_URL: optionalUrl,
   // Roles that must complete MFA step-up before privileged actions. Empty by
   // default so an incomplete rollout keeps working; flip it deliberately once
   // factors are enrolled.
@@ -145,6 +152,9 @@ const envSchema = z.object({
   }
 
   if (production) {
+    if (!value.CREATOR_OWNER_PHONE) {
+      ctx.addIssue({ code: "custom", path: ["CREATOR_OWNER_PHONE"], message: "CREATOR_OWNER_PHONE must be set in production to restrict platform Creator access to its owner" });
+    }
     if (value.JWT_SECRET.includes("replace-with") || isPlaceholderSecret(value.JWT_SECRET)) {
       ctx.addIssue({ code: "custom", path: ["JWT_SECRET"], message: "JWT_SECRET must be a unique production secret" });
     }
@@ -198,6 +208,10 @@ const envSchema = z.object({
     } else if (!new URL(value.PUBLIC_API_BASE_URL).protocol.startsWith("https")) {
       ctx.addIssue({ code: "custom", path: ["PUBLIC_API_BASE_URL"], message: "PUBLIC_API_BASE_URL must use HTTPS in production" });
     }
+  }
+
+  if (value.NODE_ENV === "staging" && !value.CREATOR_OWNER_PHONE) {
+    ctx.addIssue({ code: "custom", path: ["CREATOR_OWNER_PHONE"], message: "CREATOR_OWNER_PHONE must be set in staging to restrict platform Creator access to its owner" });
   }
 
   const payoutMode = value.PAYOUT_MODE ?? (value.NODE_ENV === "production" ? "disabled" : "simulated");

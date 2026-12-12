@@ -31,7 +31,6 @@ import {
   enqueueBreadcrumb,
   flushQueue,
   loadDuty,
-  purgeTripQueue,
   saveDuty,
   type DutyContext
 } from "./offlineQueue";
@@ -200,7 +199,6 @@ export default function App() {
     const running = assigned.some(trip => trip.id === duty.tripId && trip.status === "IN_TRANSIT");
     if (!running) {
       await flushBreadcrumbs(duty).catch(() => undefined);
-      await purgeTripQueue(duty.tripId);
       await clearDuty();
       setQueuedPoints(0);
       setIsTracking(false);
@@ -257,6 +255,13 @@ export default function App() {
       await loadTrips(id);
       await loadRatings(id);
     } catch (cause) {
+      api.setToken(undefined);
+      try {
+        await SecureStore.deleteItemAsync(SESSION_TOKEN_KEY);
+      } catch (cleanupError) {
+        setStatusMsg(`${errorMessage(cause, "Unable to sign in")}. Saved session cleanup also failed: ${errorMessage(cleanupError, "unknown storage error")}`);
+        return;
+      }
       setStatusMsg(errorMessage(cause, "Unable to sign in"));
     } finally {
       setLoading(false);
@@ -313,7 +318,6 @@ export default function App() {
     const duty = await loadDuty();
     if (duty) {
       await flushBreadcrumbs(duty).catch(() => undefined);
-      await purgeTripQueue(duty.tripId);
     }
     await clearDuty();
     setIsTracking(false);
@@ -324,6 +328,17 @@ export default function App() {
     setLoading(true);
     setStatusMsg(null);
     try {
+      if (next === "COMPLETED") {
+        const duty = await loadDuty();
+        if (duty?.tripId === trip.id) {
+          const flushed = await flushBreadcrumbs(duty);
+          if (flushed.remaining > 0) {
+            setStatusMsg(`${flushed.remaining} queued GPS point${flushed.remaining === 1 ? "" : "s"} could not be uploaded. Reconnect and retry completion.`);
+            setLoading(false);
+            return;
+          }
+        }
+      }
       const updated = await api.updateTripStatus(saccoId, trip.id, next);
       setTrips(list => list.map(item => item.id === updated.id ? updated : item));
       setActiveTrip(updated);

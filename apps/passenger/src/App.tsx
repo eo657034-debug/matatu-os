@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { explainError, MatatuApiClient } from "@matatu/api-client";
+import { explainError, MatatuApiClient, endSession, resumeSession, sessionToken, startSession } from "@matatu/api-client";
 import { Icon, InstallApp } from "@matatu/ui";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { BookingDetail, FareQuote, PassengerTripSummary, PublicNetwork, PublicTripTrackingItem, TripProgress, TripSeatMap, UserSummary } from "@matatu/shared-types";
 
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
+const SESSION_KEY = "matatu_passenger_session";
 
 function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const rad = (value: number) => (value * Math.PI) / 180;
@@ -25,6 +26,20 @@ function bookingLabel(status: string) {
   if (status === "CANCELLED") return "Cancelled";
   if (status === "EXPIRED") return "Hold expired";
   return status.replaceAll("_", " ").toLowerCase();
+}
+
+async function passengerSignupRequest<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(`${apiBaseUrl}/api/v1/auth/passenger/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const payload = await response.json().catch(() => null) as { data?: T; error?: { message?: string } } | null;
+  if (!response.ok) {
+    throw new Error(payload?.error?.message ?? `Sign-up request failed (${response.status}).`);
+  }
+  if (!payload?.data) throw new Error("The server returned an invalid sign-up response.");
+  return payload.data;
 }
 
 function App() {
@@ -57,11 +72,20 @@ function App() {
   const [eraseConfirmation, setEraseConfirmation] = useState("");
   const [eraseBusy, setEraseBusy] = useState(false);
   const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [signupOpen, setSignupOpen] = useState(false);
+  const [signupPhone, setSignupPhone] = useState("");
+  const [signupName, setSignupName] = useState("");
+  const [signupPassword, setSignupPassword] = useState("");
+  const [signupCode, setSignupCode] = useState("");
+  const [signupChallenge, setSignupChallenge] = useState<string | null>(null);
+  const [signupBusy, setSignupBusy] = useState(false);
+  const [signupError, setSignupError] = useState<string | null>(null);
+  const [signupNotice, setSignupNotice] = useState<string | null>(null);
   useEffect(() => {
     document.documentElement.dataset.depthMode = depthMode;
     localStorage.setItem("matatu-os-depth-mode", depthMode);
   }, [depthMode]);
-  useEffect(() => { const token = sessionStorage.getItem("matatu_passenger_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (profile.role !== "PASSENGER") { signOut(); setError("This screen is for passengers. Sign in with the phone number you use to book."); return; } setUser(profile); }).catch(signOut); }, []);
+  useEffect(() => { if (!resumeSession(api, SESSION_KEY)) return; void api.me().then(profile => { if (profile.role !== "PASSENGER") { signOut(); setError("This screen is for passengers. Sign in with the phone number you use to book."); return; } setUser(profile); }).catch(signOut); }, []);
   useEffect(() => {
     if (!user) { setNetworks([]); return; }
     let active = true;
@@ -119,8 +143,59 @@ function App() {
   const visibleTracking = trackingNetworkId === saccoId.trim() ? activeTracking : [];
   const progressFor = (tripId: string): TripProgress | null => visibleTracking.find(item => item.tripId === tripId)?.progress ?? null;
   const selectedProgress = selected ? progressFor(selected.id) : null;
-  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); setAccountNotice(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("This screen is for passengers. Sign in with the phone number you use to book."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_passenger_token", result.accessToken); const profile = await api.me(); setUser(profile); } catch (cause) { setError(explainError(cause, "Unable to sign in. Check the phone number and password, then try again.")); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_passenger_token"); api.setToken(undefined); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); setSeatMap(null); setSelectedSeat(null); setBookings([]); setBookingsError(null); setTicketMessage(null); setRefundConfirmId(null); setDraftStars({}); setDraftComment({}); setRateBusyId(null); setPrivacyMessage(null); setEraseOpen(false); setErasePassword(""); setEraseConfirmation(""); setExportBusy(false); setEraseBusy(false); }
+  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); setAccountNotice(null); try { const result = await api.login(phone, password); if (result.user.role !== "PASSENGER") throw new Error("This screen is for passengers. Sign in with the phone number you use to book."); startSession(api, SESSION_KEY, result); const profile = await api.me(); setUser(profile); } catch (cause) { endSession(api, SESSION_KEY); setUser(null); setError(explainError(cause, "Unable to sign in. Check the phone number and password, then try again.")); } finally { setLoading(false); } }
+  async function requestSignupCode(event?: React.FormEvent) {
+    event?.preventDefault();
+    setSignupBusy(true);
+    setSignupError(null);
+    setSignupNotice(null);
+    try {
+      const result = await passengerSignupRequest<{ challengeToken: string; expiresAt: string }>("register/code", { phone: signupPhone });
+      setSignupChallenge(result.challengeToken);
+      setSignupNotice("A 6-digit verification code was sent to your phone. It expires in 10 minutes.");
+    } catch (cause) {
+      setSignupError(explainError(cause, "We could not send a verification code. Check your connection and try again."));
+    } finally {
+      setSignupBusy(false);
+    }
+  }
+  async function completeSignup(event: React.FormEvent) {
+    event.preventDefault();
+    if (!signupChallenge) return;
+    setSignupBusy(true);
+    setSignupError(null);
+    try {
+      const result = await passengerSignupRequest<Awaited<ReturnType<MatatuApiClient["login"]>>>("register", {
+        phone: signupPhone,
+        challengeToken: signupChallenge,
+        code: signupCode,
+        displayName: signupName,
+        password: signupPassword
+      });
+      if (result.user.role !== "PASSENGER") throw new Error("Passenger registration returned an unexpected account type.");
+      startSession(api, SESSION_KEY, result);
+      setUser(result.user);
+      setSignupOpen(false);
+      setSignupChallenge(null);
+      setSignupPassword("");
+      setSignupCode("");
+    } catch (cause) {
+      endSession(api, SESSION_KEY);
+      setUser(null);
+      setSignupError(explainError(cause, "We could not create your account. Check the code and try again."));
+    } finally {
+      setSignupBusy(false);
+    }
+  }
+  function closeSignup() {
+    setSignupOpen(false);
+    setSignupChallenge(null);
+    setSignupCode("");
+    setSignupPassword("");
+    setSignupError(null);
+    setSignupNotice(null);
+  }
+  function signOut() { endSession(api, SESSION_KEY); setUser(null); setBooking(null); setPaymentMessage(null); setActiveTracking([]); setTrackingNetworkId(""); setTrackingError(null); setSeatMap(null); setSelectedSeat(null); setBookings([]); setBookingsError(null); setTicketMessage(null); setRefundConfirmId(null); setDraftStars({}); setDraftComment({}); setRateBusyId(null); setPrivacyMessage(null); setEraseOpen(false); setErasePassword(""); setEraseConfirmation(""); setExportBusy(false); setEraseBusy(false); }
   async function useNearestStage() {
     if (!selected) return;
     const located = selected.route.stages.filter(stage => stage.latitude !== null && stage.longitude !== null);
@@ -285,7 +360,41 @@ function App() {
       setEraseBusy(false);
     }
   }
-  if (!user) return <main className="auth"><form className="login" onSubmit={login}><span className="logo">M</span><span className="kicker">PASSENGER</span><h1>Sign in</h1><p>Book a seat and keep your ticket here.</p><label><span className="field-label"><Icon name="phone" size={15} /> PHONE</span><input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" placeholder="07xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> PASSWORD</span><div className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></div></label>{error && <b className="error" role="alert">{error}</b>}{accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}<button disabled={loading}>{loading ? "WAIT…" : <><Icon name="arrowRight" size={18} /> SIGN IN</>}</button></form><InstallApp appName="Matatu GO" compact className="auth-install" /></main>;
+  if (!user) return <main className="auth">
+    {signupOpen ? (
+      <form className="login" onSubmit={signupChallenge ? completeSignup : requestSignupCode}>
+        <span className="logo">M</span>
+        <span className="kicker">PASSENGER ACCOUNT</span>
+        <h1>{signupChallenge ? "Verify your phone" : "Create your account"}</h1>
+        <p>{signupChallenge ? "Enter the code we sent, then choose your account name and password." : "Use your mobile number to keep bookings and tickets together."}</p>
+        <label><span className="field-label"><Icon name="phone" size={15} /> PHONE</span><input type="tel" value={signupPhone} onChange={event => setSignupPhone(event.target.value)} inputMode="tel" autoComplete="tel" placeholder="07xx xxx xxx" disabled={Boolean(signupChallenge)} required /></label>
+        {signupChallenge && <>
+          <label><span className="field-label"><Icon name="key" size={15} /> VERIFICATION CODE</span><input value={signupCode} onChange={event => setSignupCode(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" required /></label>
+          <label><span className="field-label"><Icon name="person" size={15} /> YOUR NAME</span><input value={signupName} onChange={event => setSignupName(event.target.value)} autoComplete="name" minLength={2} maxLength={80} required /></label>
+          <label><span className="field-label"><Icon name="lock" size={15} /> CREATE PASSWORD</span><input type="password" value={signupPassword} onChange={event => setSignupPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+        </>}
+        {signupNotice && <p className="account-notice" role="status">{signupNotice}</p>}
+        {signupError && <b className="error" role="alert">{signupError}</b>}
+        <button disabled={signupBusy}>{signupBusy ? "PLEASE WAIT…" : signupChallenge ? "VERIFY & CREATE ACCOUNT" : "SEND VERIFICATION CODE"}</button>
+        {signupChallenge && <button type="button" className="signup-link" onClick={() => void requestSignupCode()} disabled={signupBusy}>Send a new code</button>}
+        <button type="button" className="signup-link" onClick={closeSignup}>Back to sign in</button>
+      </form>
+    ) : (
+      <form className="login" onSubmit={login}>
+        <span className="logo">M</span>
+        <span className="kicker">PASSENGER</span>
+        <h1>Sign in</h1>
+        <p>Book a seat and keep your ticket here.</p>
+        <label><span className="field-label"><Icon name="phone" size={15} /> PHONE</span><input type="tel" value={phone} onChange={event => setPhone(event.target.value)} inputMode="tel" autoComplete="username" placeholder="07xx xxx xxx" required /></label>
+        <label><span className="field-label"><Icon name="lock" size={15} /> PASSWORD</span><div className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></div></label>
+        {error && <b className="error" role="alert">{error}</b>}
+        {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
+        <button disabled={loading}>{loading ? "WAIT…" : <><Icon name="arrowRight" size={18} /> SIGN IN</>}</button>
+        <button type="button" className="signup-link" onClick={() => { setSignupOpen(true); setSignupPhone(phone); setSignupError(null); setSignupNotice(null); }}>New to Matatu GO? Create an account</button>
+      </form>
+    )}
+    <InstallApp appName="Matatu GO" compact className="auth-install" />
+  </main>;
   return <div className="passenger-shell">
     <div className="passenger-topbar">
       <a className="passenger-brand" href="#top" aria-label="Matatu OS passenger home"><span>M</span> MATATU <strong>GO</strong></a>
@@ -412,7 +521,7 @@ function App() {
             items={mapItems}
             saccoId={saccoId.trim()}
             apiBaseUrl={apiBaseUrl}
-            token={sessionStorage.getItem("matatu_passenger_token") ?? ""}
+            token={sessionToken(SESSION_KEY) ?? ""}
             emptyMessage={focusedTripId ? "Your bus has no live position yet. It appears when the driver starts the trip." : "No bus is on the road right now. Check again in a few minutes."}
             tileUrl={import.meta.env.VITE_MAP_TILE_URL}
             tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
+import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionToken, startSession } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { CreateSaccoResult, FleetRadarItem, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, PaymentsReadiness, PlatformOverview, RatingsResponse, RouteSummary, SaccoOperationsSummary, SaccoPlan, SaccoSummary, SubscriptionSummary, TripSummary, UserSummary, VehicleSummary } from "@matatu/shared-types";
 import { Icon, InstallApp } from "@matatu/ui";
@@ -8,8 +8,29 @@ import { Icon, InstallApp } from "@matatu/ui";
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
 const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
+const SESSION_KEY = "matatu_creator_session";
 type DepthMode = "standard" | "enhanced";
+type AdminSignupRequest = { id: string; displayName: string; phone: string; saccoName: string; registration: string; submittedAt: string };
+class CreatorRequestError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+    this.name = "CreatorRequestError";
+  }
+}
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
+async function creatorRequest<T>(path: string, method: "GET" | "POST" = "GET"): Promise<T> {
+  const token = sessionToken(SESSION_KEY);
+  if (!token) throw new Error("Your Creator session has expired. Sign in again.");
+  const response = await fetch(`${apiBaseUrl}/api/v1/saccos/${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(method === "POST" ? { "Content-Type": "application/json" } : {}) },
+    ...(method === "POST" ? { body: "{}" } : {})
+  });
+  const payload = await response.json().catch(() => null) as { data?: T; error?: { code?: string; message?: string } } | null;
+  if (!response.ok) throw new CreatorRequestError(payload?.error?.message ?? `Creator request failed (${response.status}).`, payload?.error?.code);
+  if (!payload?.data) throw new Error("The server returned an invalid Creator response.");
+  return payload.data;
+}
 
 function App() {
   const [depthMode, setDepthMode] = useState<DepthMode>(readDepthMode);
@@ -58,6 +79,10 @@ function App() {
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [provisionResult, setProvisionResult] = useState<CreateSaccoResult | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [adminSignupRequests, setAdminSignupRequests] = useState<AdminSignupRequest[]>([]);
+  const [adminSignupLoading, setAdminSignupLoading] = useState(false);
+  const [adminSignupError, setAdminSignupError] = useState<string | null>(null);
+  const [adminSignupBusyId, setAdminSignupBusyId] = useState<string | null>(null);
   const [grantSaccoId, setGrantSaccoId] = useState("");
   const [grantNote, setGrantNote] = useState("");
   const [grantBusy, setGrantBusy] = useState(false);
@@ -76,16 +101,15 @@ function App() {
   }, [depthMode]);
   useEffect(() => { void api.health().then(() => setApiStatus("online")).catch(() => setApiStatus("offline")); }, []);
   useEffect(() => {
-    const token = sessionStorage.getItem("matatu_access_token");
-    if (!token) return;
-    api.setToken(token);
+    if (!resumeSession(api, SESSION_KEY)) return;
     void api.me().then(profile => {
       if (profile.role !== "CREATOR") { signOut(); setError("Use a platform creator account to access this app."); return; }
       setUser(profile);
-    }).catch(() => { sessionStorage.removeItem("matatu_access_token"); api.setToken(undefined); });
+    }).catch(() => signOut());
   }, []);
   useEffect(() => { if (user && saccoId) void loadSacco(saccoId); }, [user]);
   useEffect(() => { if (user) void refreshOverview(); }, [user]);
+  useEffect(() => { if (user) void refreshAdminSignupRequests(); }, [user]);
   useEffect(() => { if (user) void refreshPaymentsIntegration(); }, [user]);
   useEffect(() => { if (user) void refreshMfaStatus(); }, [user]);
   useEffect(() => {
@@ -113,9 +137,9 @@ function App() {
     try {
       const result = await api.login(phone, password);
       if (result.user.role !== "CREATOR") throw new Error("Use a platform creator account to access this app.");
-      api.setToken(result.accessToken); sessionStorage.setItem("matatu_access_token", result.accessToken); setUser(result.user);
+      startSession(api, SESSION_KEY, result); setUser(result.user);
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to sign in"); }
+    catch (cause) { endSession(api, SESSION_KEY); setUser(null); setError(cause instanceof Error ? cause.message : "Unable to sign in"); }
     finally { setLoading(false); }
   }
 
@@ -129,6 +153,37 @@ function App() {
       setOverviewError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to load the business portfolio");
     } finally {
       setOverviewLoading(false);
+    }
+  }
+
+  async function refreshAdminSignupRequests() {
+    setAdminSignupLoading(true); setAdminSignupError(null);
+    try {
+      const result = await creatorRequest<{ requests: AdminSignupRequest[] }>("admin-signup-requests");
+      setAdminSignupRequests(result.requests);
+    } catch (cause) {
+      setAdminSignupError(cause instanceof Error ? cause.message : "Unable to load pending administrator requests.");
+    } finally {
+      setAdminSignupLoading(false);
+    }
+  }
+
+  async function reviewAdminSignupRequest(request: AdminSignupRequest, approve: boolean) {
+    const action = approve ? "admin-signup-approval" : "admin-signup-rejection";
+    const path = `${encodeURIComponent(request.id)}/${action}`;
+    setAdminSignupBusyId(request.id); setAdminSignupError(null);
+    const run = async () => {
+      await creatorRequest<{ sacco?: { id: string } }>(path, "POST");
+      await refreshAdminSignupRequests();
+      if (approve) await refreshOverview();
+    };
+    try {
+      await run();
+    } catch (cause) {
+      handleStepUpRequired(cause, "platform.provision", run);
+      setAdminSignupError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to review this request.");
+    } finally {
+      setAdminSignupBusyId(null);
     }
   }
 
@@ -262,8 +317,9 @@ function App() {
   }
 
   function handleStepUpRequired(cause: unknown, scope: MfaScope, retry: () => Promise<void>) {
-    if (cause instanceof ApiClientError && (cause.code === "MFA_ENROLLMENT_REQUIRED" || cause.code === "MFA_STEP_UP_REQUIRED")) {
-      setStepUp({ scope, needEnrollment: cause.code === "MFA_ENROLLMENT_REQUIRED", retry });
+    const code = cause instanceof ApiClientError || cause instanceof CreatorRequestError ? cause.code : undefined;
+    if (code === "MFA_ENROLLMENT_REQUIRED" || code === "MFA_STEP_UP_REQUIRED") {
+      setStepUp({ scope, needEnrollment: code === "MFA_ENROLLMENT_REQUIRED", retry });
       setStepUpCode(""); setStepUpError(null);
     }
   }
@@ -352,12 +408,11 @@ function App() {
   }
 
   function signOut() {
-    sessionStorage.removeItem("matatu_access_token");
-    api.setToken(undefined);
-    setUser(null); setSacco(null); setVehicles([]); setRoutes([]); setTrips([]); setSaccoStats(null); setFleetRadar([]); setMapError(null); setRatings(null); setOverview(null); setOverviewError(null); setPaymentsReadiness(null); setPaymentsStatus("idle"); setPaymentsError(null); setMpesaProbe(null); setProbeError(null); setProbing(false); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setProvisionBusy(false); setProvisionError(null); setProvisionResult(null); setInviteCopied(false);
+    endSession(api, SESSION_KEY);
+    setUser(null); setSacco(null); setVehicles([]); setRoutes([]); setTrips([]); setSaccoStats(null); setFleetRadar([]); setMapError(null); setRatings(null); setOverview(null); setOverviewError(null); setPaymentsReadiness(null); setPaymentsStatus("idle"); setPaymentsError(null); setMpesaProbe(null); setProbeError(null); setProbing(false); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setProvisionBusy(false); setProvisionError(null); setProvisionResult(null); setInviteCopied(false); setAdminSignupRequests([]); setAdminSignupError(null); setAdminSignupBusyId(null);
   }
 
-  if (!user) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">M</div><p className="eyebrow"><Icon name="shield" size={15} /> MATATU OS · CREATOR</p><h1>Run every SACCO from one place.</h1><p className="muted">Sign in to see businesses, buses, trips and payments.</p><form onSubmit={login}><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <p className="error" role="alert"><Icon name="warn" size={15} /> {error}</p>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form><small className={`status ${apiStatus}`}><Icon name={apiStatus === "online" ? "check" : "warn"} size={14} /> Server {apiStatus}</small></section><InstallApp appName="Matatu OS Creator" compact className="auth-install" /></main>;
+  if (!user) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">M</div><p className="eyebrow"><Icon name="shield" size={15} /> MATATU OS · CREATOR</p><h1>Run every SACCO from one place.</h1><p className="muted">Sign in to see businesses, buses, trips and payments.</p><form onSubmit={login}><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input type="tel" inputMode="tel" autoComplete="username" value={phone} onChange={e => setPhone(e.target.value)} placeholder="+254 7xx xxx xxx" required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <p className="error" role="alert"><Icon name="warn" size={15} /> {error}</p>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form><small className={`status ${apiStatus}`}><Icon name={apiStatus === "online" ? "check" : "warn"} size={14} /> Server {apiStatus}</small></section><InstallApp appName="Matatu OS Creator" compact className="auth-install" /></main>;
 
   const liveTrips = trips.filter(trip => ["BOARDING", "IN_TRANSIT"].includes(trip.status)).length;
   const verifiedTotal = saccoStats?.revenue.totalVerifiedMinor != null
@@ -376,7 +431,7 @@ function App() {
       <div className="logo"><span className="brand-mark small">M</span><span>MATATU <em>OS</em></span></div>
       <p className="side-label">COMMAND CENTRE</p>
       <nav><a href="#businesses" className="active"><Icon name="building" size={17} /> Businesses</a><a href="#overview"><Icon name="bus" size={17} /> This business</a><a href="#sacco"><Icon name="map" size={17} /> SACCO detail</a><a href="#integration"><Icon name="wallet" size={17} /> Payments</a><a href="#support"><Icon name="help" size={17} /> Help</a></nav>
-      <div className="side-footer"><span className="pulse" /> <span className="footer-status"><Icon name="check" size={13} /> Server {apiStatus}</span><button className="ghost" onClick={() => { sessionStorage.removeItem("matatu_access_token"); api.setToken(undefined); setUser(null); }}><Icon name="exit" size={15} /> Sign out</button></div>
+      <div className="side-footer"><span className="pulse" /> <span className="footer-status"><Icon name="check" size={13} /> Server {apiStatus}</span><button className="ghost" onClick={signOut}><Icon name="exit" size={15} /> Sign out</button></div>
     </aside>
     <main className="content">
       <header>
@@ -435,6 +490,17 @@ function App() {
         </>}
         {!overview && !overviewLoading && !overviewError && <div className="empty">No businesses yet. Create the first SACCO below.</div>}
         {overviewLoading && !overview && <p role="status" className="muted">Loading businesses…</p>}
+        <div className="provision-panel">
+          <div className="panel-head"><div><p className="eyebrow"><Icon name="users" size={15} /> ACCOUNT REVIEW</p><h2>Admin signup requests</h2></div><button className="ghost" onClick={() => void refreshAdminSignupRequests()} disabled={adminSignupLoading}><Icon name="refresh" size={15} /> {adminSignupLoading ? "Refreshing…" : "Refresh"}</button></div>
+          <p className="muted">Review each verified phone and SACCO registration before granting administrator access.</p>
+          {adminSignupError && <p className="error" role="alert">{adminSignupError}</p>}
+          {adminSignupLoading && adminSignupRequests.length === 0 && <p className="muted" role="status">Loading requests…</p>}
+          {!adminSignupLoading && adminSignupRequests.length === 0 && !adminSignupError && <div className="empty">No pending admin requests.</div>}
+          {adminSignupRequests.length > 0 && <div className="rows">{adminSignupRequests.map(request => <div className="row" key={request.id}>
+            <div><strong>{request.saccoName}</strong><small>{request.registration} · {request.displayName} · {request.phone}</small><small>Submitted {new Date(request.submittedAt).toLocaleString("en-KE")}</small></div>
+            <div className="inline-actions"><button className="primary" onClick={() => void reviewAdminSignupRequest(request, true)} disabled={adminSignupBusyId !== null} aria-label={`Approve ${request.saccoName}`}>{adminSignupBusyId === request.id ? "Working…" : "Approve"}</button><button className="ghost" onClick={() => void reviewAdminSignupRequest(request, false)} disabled={adminSignupBusyId !== null} aria-label={`Reject ${request.saccoName}`}>Reject</button></div>
+          </div>)}</div>}
+        </div>
         <div className="provision-panel">
           <div className="panel-head"><div><p className="eyebrow"><Icon name="plus" size={15} /> NEW BUSINESS</p><h2>Create a SACCO</h2></div><span className="tag">Creator only</span></div>
           <p className="muted">Creates the business and a one-time invite for its first administrator. The administrator activates that invite on the SACCO Admin sign-in screen, then invites dispatchers, conductors and drivers.</p>
@@ -496,7 +562,7 @@ function App() {
               items={mapItems}
               saccoId={sacco?.id ?? ""}
               apiBaseUrl={apiBaseUrl}
-              token={sessionStorage.getItem("matatu_access_token") ?? ""}
+              token={sessionToken(SESSION_KEY) ?? ""}
               emptyMessage="Buses show here only while a trip is boarding or on the road with the driver's GPS on."
               tileUrl={import.meta.env.VITE_MAP_TILE_URL}
               tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}

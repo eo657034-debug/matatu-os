@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
+import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionToken, startSession } from "@matatu/api-client";
 import { Icon, InstallApp } from "@matatu/ui";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { BoardingVerification, PassengerManifestItem, RatingsResponse, StaffInvitePreview, TripManifest, TripStatus, TripSummary, UserSummary, VehicleMaintenanceResponse } from "@matatu/shared-types";
@@ -8,6 +8,7 @@ import { countQueued, enqueueBreadcrumb, flushQueue, purgeTripQueue, type Queued
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
 const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
+const SESSION_KEY = "matatu_driver_session";
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
 const CREW_ROLES = ["DRIVER", "RELIEF_DRIVER", "CONDUCTOR", "TURNBOY", "INSPECTOR"];
@@ -166,9 +167,9 @@ function App() {
     const interval = window.setInterval(flushCurrent, 30_000);
     return () => { window.removeEventListener("online", flushCurrent); window.clearInterval(interval); };
   }, []);
-  useEffect(() => { const token = sessionStorage.getItem("matatu_driver_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (!canBeCrew(profile.role)) { signOut(); setError("Use a crew account issued by your SACCO to access this app."); return; } setUser(profile); const id = resolveSacco(profile); if (id) { setSaccoId(id); void loadTrips(id, profile.role); } }).catch(signOut); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
+  useEffect(() => { if (!resumeSession(api, SESSION_KEY)) return; void api.me().then(profile => { if (!canBeCrew(profile.role)) { signOut(); setError("Use a crew account issued by your SACCO to access this app."); return; } setUser(profile); const id = resolveSacco(profile); if (id) { setSaccoId(id); void loadTrips(id, profile.role); } }).catch(signOut); return () => { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); }; }, []);
   async function loadTrips(id: string, role: UserSummary["role"]) { setLoading(true); setError(null); try { const result = await api.trips(id); setTrips(result); const selected = result.find(t => t.status === "IN_TRANSIT") ?? result.find(t => t.id === active?.id) ?? result[0] ?? null; setActive(selected); for (const trip of result) { if (trip.status === "IN_TRANSIT") void flushTripQueue(trip.id, id); else void purgeTripQueue(trip.id); } if (selected?.status === "IN_TRANSIT" && (role === "DRIVER" || role === "RELIEF_DRIVER")) { startGps(selected, id); setQueuedCount(await countQueued(selected.id)); } else if (watch.current !== null) { navigator.geolocation?.clearWatch(watch.current); watch.current = null; setGps("off"); setQueuedCount(0); } } catch (cause) { setError(cause instanceof ApiClientError ? cause.message : "Unable to load assigned trips"); } finally { setLoading(false); } }
-  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!canBeCrew(result.user.role)) throw new Error("Use a crew account issued by your SACCO to access this app."); api.setToken(result.accessToken); sessionStorage.setItem("matatu_driver_token", result.accessToken); const profile = await api.me(); setUser(profile); const id = resolveSacco(profile); if (!id) throw new Error("No active SACCO membership is assigned to this account"); setSaccoId(id); await loadTrips(id, profile.role); } catch (cause) { setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
+  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!canBeCrew(result.user.role)) throw new Error("Use a crew account issued by your SACCO to access this app."); startSession(api, SESSION_KEY, result); const profile = await api.me(); setUser(profile); const id = resolveSacco(profile); if (!id) throw new Error("No active SACCO membership is assigned to this account"); setSaccoId(id); await loadTrips(id, profile.role); } catch (cause) { endSession(api, SESSION_KEY); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
   async function checkInvite(event: React.FormEvent) {
     event.preventDefault();
     setInviteBusy(true); setInviteError(null);
@@ -188,8 +189,7 @@ function App() {
     try {
       const result = await api.acceptStaffInvite({ token: inviteToken.trim(), password: invitePassword });
       if (!canBeCrew(result.user.role)) throw new Error(`This invite is for a ${result.user.role.replace("_", " ").toLowerCase()}. Activate it from the SACCO Admin app instead.`);
-      api.setToken(result.accessToken);
-      sessionStorage.setItem("matatu_driver_token", result.accessToken);
+      startSession(api, SESSION_KEY, result);
       setUser(result.user); setSaccoId(result.saccoId);
       setInviteToken(""); setInvitePassword(""); setInvitePreview(null);
       await loadTrips(result.saccoId, result.user.role);
@@ -199,7 +199,7 @@ function App() {
       setInviteBusy(false);
     }
   }
-  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); sessionStorage.removeItem("matatu_driver_token"); api.setToken(undefined); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); setRatings(null); setRatingsLoading(false); setMaintenance(null); setCheckNotice(null); setCheckError(null); setError(null); setSaccoId(""); setGps("off"); }
+  function signOut() { if (watch.current !== null) navigator.geolocation?.clearWatch(watch.current); endSession(api, SESSION_KEY); setUser(null); setActive(null); setTrips([]); setPosition(null); setQueuedCount(0); setQueueNotice(null); setQueueBusy(false); setManifest(null); setManifestError(null); setBoardingResult(null); setBoardingError(null); setRatings(null); setRatingsLoading(false); setMaintenance(null); setCheckNotice(null); setCheckError(null); setError(null); setSaccoId(""); setGps("off"); }
   async function changeStatus(next: "BOARDING" | "IN_TRANSIT" | "COMPLETED") {
     if (!active) return;
     setLoading(true); setError(null);
@@ -207,8 +207,9 @@ function App() {
       if (next === "COMPLETED") {
         const flushed = await flushTripQueue(active.id, saccoId);
         if (flushed.remaining > 0) {
-          await purgeTripQueue(active.id);
-          setQueueNotice(`${flushed.remaining} queued GPS point${flushed.remaining === 1 ? "" : "s"} could not be uploaded before completion and were discarded.`);
+          setQueueNotice(`${flushed.remaining} queued GPS point${flushed.remaining === 1 ? "" : "s"} could not be uploaded. Reconnect and retry completion.`);
+          setLoading(false);
+          return;
         }
         setQueuedCount(0);
       }
@@ -401,7 +402,7 @@ function App() {
     }, () => { setGps("error"); }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
   }
   if (!user) return <main className="auth"><div className="auth-stack">
-    <form onSubmit={login} className="login"><span className="mark">M</span><span className="kicker">CREW APP</span><h1>Sign in</h1><p>Use your SACCO account.</p><label>Phone<input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <b className="error">{error}</b>}<button disabled={loading}>{loading ? "WAIT…" : "SIGN IN"}</button></form>
+    <form onSubmit={login} className="login"><span className="mark">M</span><span className="kicker">CREW APP</span><h1>Sign in</h1><p>Use your SACCO account.</p><label>Phone<input type="tel" value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" required /></label>{error && <b className="error" role="alert">{error}</b>}<button disabled={loading}>{loading ? "WAIT…" : "SIGN IN"}</button></form>
     <form onSubmit={invitePreview ? activateInvite : checkInvite} className="login invite-activation">
       <span className="kicker">NEW CREW</span>
       <h2>Join SACCO</h2>
@@ -692,7 +693,7 @@ function App() {
                 items={mapItems}
                 saccoId={saccoId}
                 apiBaseUrl={apiBaseUrl}
-                token={sessionStorage.getItem("matatu_driver_token") ?? ""}
+                token={sessionToken(SESSION_KEY) ?? ""}
                 emptyMessage="Map starts when the trip starts."
                 tileUrl={import.meta.env.VITE_MAP_TILE_URL}
                 tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}

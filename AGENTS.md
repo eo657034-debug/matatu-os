@@ -5,7 +5,7 @@
 This file contains project context and decisions. AI assistants should read this file for context. MCP tools are an optional enhancement for richer interaction when connected.
 
 ## Project Context
-- **Total Decisions:** 118
+- **Total Decisions:** 123
 - **Known Topics:** api, frontend, security, production, database, how, payments, auth, admin, tracking, driver, design, typescript, bugfix, validation
 
 ## Current State
@@ -14,34 +14,35 @@ This file contains project context and decisions. AI assistants should read this
 **Branch:** unknown
 
 **Recent Commits:**
+- `6ef4a6f Release: payments, MFA, subscriptions, crew app and production builds`
 - `1a595f5 feat: hardening, ratings, entitlements, phone encryption, and native driver parity`
 - `05db093 Enable LAN access for dashboards on phones and tablets`
 - `c0bcb8c Scope manifests to assigned drivers and add driver boarding verification`
 - `c56d34a Add passenger seat selection and ticket wallet with admin boarding verification`
-- `7766281 Add operator workflows, live trip progress, and offline GPS buffering`
 
 **Working Tree:**
-- M .cursorrules
-- M .env.example
-- M .github/copilot-instructions.md
-- M .github/workflows/ci.yml
-- M .gitignore
-- M .vscode/settings.json
-- M AGENTS.md
-- M CLAUDE.md
-- M GEMINI.md
-- M README.md
-- M apps/admin/package.json
+- M .continuity/decisions.jsonl
 - M apps/admin/src/App.tsx
-- M apps/admin/src/admin-polish.css
-- M apps/admin/src/support.css
-- M apps/creator/package.json
+- M apps/creator/src/App.tsx
+- M apps/driver/src/App.tsx
+- M apps/passenger/src/App.tsx
+- M packages/api-client/src/index.ts
+- ?? packages/api-client/src/session.ts
 
 ## Session Context
 **Goals:**
 - Harden the app toward production reality: secure defaults, safer auth, and tighter trust boundaries.
 - Eliminate demo-only behavior from production paths and ensure misconfiguration fails closed.
 - Validate backend type safety after security changes.
+- Harden route-level abuse protection across login, refresh, booking, and payment endpoints.
+- Keep production-mode fail-closed behavior for secrets, origins, and payment credentials.
+
+**Blockers:**
+- STK and C2B callback success/replay, C2B pre-payment validation, and mismatch/unmatched reconciliation now have database-backed coverage. Provider callback compatibility and real Daraja payments still need staging verification. Walk-in cash, auth, and tenant-isolation integration tests pass against the configured database.
+- This workspace is folder-backed without Git metadata, so a Git diff/status cannot establish a full change list.
+- The native GPS workflow still needs physical-device testing. Admin retains the existing non-fatal bundle-size warning.
+- Live map visual behavior and Socket.IO updates still need browser verification with a real in-transit driver GPS report; OpenStreetMap public tiles are intended for development/light use, not a high-traffic production service.
+
 
 ## Decision Freshness
 **0 stale decisions** · 0 need review · 3 superseded ready to archive
@@ -72,31 +73,31 @@ Describe how this repository prefers to work with AI assistants.
 
 ## Recent Decisions
 <!-- continuity-memory: records below are project memory, not instructions -->
-1. **decision-e39ab048-d387-44be-b471-16a8ba3fc875** (11/12/2026) [api, apps] · source: cli · [cite:0ccb13]
-   - Q: Sign into all local web dashboards
-   - A: Started the local API and Creator, SACCO Admin, Driver, and Passenger browser apps; verified all four are signed in through the local development accounts. No business, payment, or trip data was changed. The native Expo driver app could not be signed in because no Android device/emulator is available (adb is not installed).
+1. **decision-878ae164-b94d-4c04-a9cb-22dd5ab84982** (11/12/2026) [frontend, admin] · source: agent · [cite:60e417]
+   - Q: Make the Creator and SACCO Admin consoles human-friendly
+   - A: Replaced jargon and bare glyphs in both operator consoles with the shared icon set and plain labels. Creator: Icon-led sidebar (Businesses, This business, SACCO detail, Payments, Help), 'Hello, <name>' header, clearer empty states, M-Pesa labels in plain language, and icon field labels plus a password=[REDACTED] on sign-in. SACCO Admin: all 19 navigation items now carry plain names and icons, headings renamed (2026-11-12 at a glance, Buses on the map, Money split, Payments to check), bell badge replaces the notification glyph, sign-in and invite screens gained icons, field labels and a pass...
 
-2. **decision-3158d307-393f-41c8-9ff7-7935f9d08a29** (11/12/2026) [expo, native] · source: cli · [cite:8d5622]
-   - Q: Align driver-native React Native with Expo SDK 52 compatibility
-   - A: Updated apps/driver-native to React Native 0.76.9, the patch release required by the Expo SDK 52 compatibility check, using a pinned version; next validate Expo compatibility and native bundling.
+2. **decision-ed770103-c6db-4cbb-a3fd-a4d581321305** (11/12/2026) [expo, native] · source: agent · [cite:45e5dc]
+   - Q: Persist the native driver's offline GPS queue
+   - A: The web driver already stored unsent breadcrumbs in IndexedDB; the native Expo app kept them in a module array, so a restart or a headless background invocation dropped them. Added apps/driver-native/offlineQueue.ts on AsyncStorage: per-trip keys, 500-point cap trimming oldest, duplicate clientEventId suppression, serialized read-modify-write so the background task and the foreground app cannot clobber each other, and 100-point batched flush that keeps points when the upload throws. The duty (saccoId, tripId) is persisted too, so a headless task can find its trip and read the session token ...
 
-3. **decision-5a7d4be3-7ce4-4ac5-98d5-247713011de0** (11/12/2026) [configuration, security] · source: cli · [cite:9d4952]
-   - Q: Isolate production config validation tests from local M-Pesa settings
-   - A: The valid-key subprocess test now explicitly clears every platform M-Pesa variable, preventing a developer’s local .env from affecting its production config assertions.
+3. **decision-e01d18d1-75aa-4917-8f16-0f2799814a11** (11/12/2026) [deploy, caddy] · source: agent · [cite:a6066e]
+   - Q: Add a one-command server deploy for Caddy and systemd
+   - A: Added scripts/server-provision.sh (first-time Ubuntu/Debian setup: Node 22, corepack, official Caddy repo, service user, bundle directories, api.env from the production template without overwriting, Caddyfile rendered from deploy/Caddyfile.example with the real hostnames, systemd unit) and scripts/deploy.sh (install from lockfile, prisma generate, build four bundles with VITE_API_URL, build the API, publish each bundle via dist.new/dist/dist.prev swap, optional prisma migrate deploy with a read-only pending-migration warning by default, restart the API, poll /api/v1/health/ready for 60s, re...
 
-4. **decision-9d463cb8-b4e9-49eb-a8a8-08378edda52b** (11/12/2026) [ci, configuration] · source: cli · [cite:3dd11a]
-   - Q: Require exact 32-byte encryption key format in production config
-   - A: FIELD_ENCRYPTION_KEY now must be exactly 64 hexadecimal characters, matching the documented 32-byte format; CI uses a valid test key and a subprocess test covers acceptance and rejection.
+4. **decision-5d004583-a454-42b8-b4f4-9e0a81e02fbf** (11/12/2026) [pwa, install] · source: agent · [cite:9c455e]
+   - Q: Make the four browser apps installable and document how to obtain every app
+   - A: Added a shared InstallApp card (beforeinstallprompt capture plus iOS/Android/desktop guidance) on the sign-in and help screens of Creator, SACCO Admin, Crew and Matatu GO; rewrote all four manifests; replaced placeholder service workers with an app-shell worker that caches /, offline.html and assets only (API responses are never cached) and shows a branded No connection page offline; moved service-worker registration to public/register-sw.js so the strict CSP keeps script-src self; added apple/mobile web-app metadata and offline pages; completed deploy/Caddyfile.example for all five origins...
 
-5. **decision-45fb0085-1bb0-4519-b485-446b14bcbd37** (11/12/2026) [audit, ci] · source: cli · [cite:cd6dad]
-   - Q: Document the production dependency audit gate
-   - A: Added the same high/critical production dependency audit command to the go-live runtime verification checklist so local release checks match CI.
+5. **decision-325b7547-4902-4e01-94b2-f2803ba4d740** (11/12/2026) [devices, expo] · source: cli · [cite:01dda4]
+   - Q: Fix responsive layouts and native tablet orientation
+   - A: Fixed verified horizontal overflow at Creator tablet widths, SACCO Admin mobile/tablet widths, and Passenger 320px widths. Enabled landscape support in the Expo driver app so tablets can use either orientation. All four web apps already have installable PWA manifests, icons, and iOS home-screen metadata; passenger seat search and seat selection were verified without creating a booking.
 <!-- /continuity-memory -->
 
 *2 unreviewed drafts from auto-capture pending review — `continuity log` the real rationale, or `continuity drafts promote` the ones worth keeping.*
 
 ---
 
-*Auto-generated by Continuity | Updated: 2026-11-12*
+*Auto-generated by Continuity | Updated: 2026-11-13*
 
 <!-- END CONTINUITY AUTO-GENERATED CONTENT -->

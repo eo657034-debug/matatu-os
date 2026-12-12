@@ -46,6 +46,10 @@ function registrationsIn(file: string): Registration[] {
 const allowlist: Record<string, { reason: string; requires: string[] }> = {
   "auth/routes.ts:POST:/login": { reason: "public sign-in; rate-limited and audited", requires: ["failedLoginAttempts", "observeLoginFailure"] },
   "auth/routes.ts:POST:/refresh": { reason: "public token refresh; refresh token is the credential and is rate-limited", requires: ["refreshToken"] },
+  "auth/passengerRegistration.ts:POST:/register/code": { reason: "public passenger signup code; phone and IP rate-limited, delivery requires configured SMS", requires: ["requestCodeLimiter", "smsAttempts", "isSmsConfigured"] },
+  "auth/passengerRegistration.ts:POST:/register": { reason: "public passenger signup; signed phone-bound OTP and one-time challenge consumption", requires: ["completeSignupLimiter", "jwtVerify", "verificationAttempts", "isPassengerSignupCodeValid"] },
+  "auth/adminRegistration.ts:POST:/register/code": { reason: "public admin signup code; phone and IP rate-limited, delivery requires configured SMS", requires: ["requestCodeLimiter", "smsAttempts", "isSmsConfigured"] },
+  "auth/adminRegistration.ts:POST:/register": { reason: "public admin signup request; signed details-bound OTP and one-time challenge consumption", requires: ["completeSignupLimiter", "jwtVerify", "verificationAttempts", "isAdminSignupCodeValid"] },
   "auth/invites.ts:GET:/:token": { reason: "staff invite preview; 16-character single-use token is the credential", requires: ["inviteLimiter"] },
   "auth/invites.ts:POST:/accept": { reason: "staff invite acceptance; token plus password are the credentials", requires: ["inviteLimiter", "tokenHash"] },
   "health/routes.ts:GET:/live": { reason: "liveness probe; returns no tenant data", requires: [] },

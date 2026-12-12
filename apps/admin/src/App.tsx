@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { ApiClientError, MatatuApiClient } from "@matatu/api-client";
+import { ApiClientError, MatatuApiClient, endSession, resumeSession, sessionToken, startSession } from "@matatu/api-client";
 import type { LiveTripMapItem } from "@matatu/maps";
 import type { BoardingVerification, DailyOperationsRow, DriverAdminRow, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, MfaEnrollment, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationItem, OperationsAlert, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PayoutSummary, PassengerSummary, PaymentTransactionRow, PaymentTotals, RatingsResponse, RefundQueueItem, RoutePerformanceRow, RouteSummary, SaccoFeature, SaccoMpesaSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffInviteSummary, StaffMemberRow, StaffRole, SubscriptionSummary, TripManifest, TripProgress, TripSummary, UserSummary, VehicleMaintenanceResponse, VehicleSummary } from "@matatu/shared-types";
 import { FEATURE_LABELS, planHasFeature } from "@matatu/shared-types";
@@ -21,10 +21,22 @@ const PREMIUM_SECTIONS: Record<string, SaccoFeature> = {
 const LiveLeafletMap = lazy(() => import("@matatu/maps").then(module => ({ default: module.LiveLeafletMap })));
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? `${window.location.protocol}//${window.location.hostname}:8080`;
 const api = new MatatuApiClient({ baseUrl: apiBaseUrl });
+const SESSION_KEY = "matatu_admin_session";
 type ResourceState = { sacco: SaccoSummary | null; vehicles: VehicleSummary[]; routes: RouteSummary[]; trips: TripSummary[] };
 const empty: ResourceState = { sacco: null, vehicles: [], routes: [], trips: [] };
 type DepthMode = "standard" | "enhanced";
 function readDepthMode(): DepthMode { return localStorage.getItem("matatu-os-depth-mode") === "enhanced" ? "enhanced" : "standard"; }
+async function adminSignupRequest<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(`${apiBaseUrl}/api/v1/auth/admin/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const payload = await response.json().catch(() => null) as { data?: T; error?: { message?: string } } | null;
+  if (!response.ok) throw new Error(payload?.error?.message ?? `Sign-up request failed (${response.status}).`);
+  if (!payload?.data) throw new Error("The server returned an invalid sign-up response.");
+  return payload.data;
+}
 const navigationItems = [
   { id: "overview", label: "Home", icon: "home" },
   { id: "intelligence", label: "Daily insights", icon: "chart" },
@@ -54,6 +66,18 @@ function App() {
   const [saccoId, setSaccoId] = useState(import.meta.env.VITE_SACCO_ID ?? "");
   const [phone, setPhone] = useState(""); const [password, setPassword] = useState(""); const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
+  const [signupOpen, setSignupOpen] = useState(false);
+  const [signupPhone, setSignupPhone] = useState("");
+  const [signupName, setSignupName] = useState("");
+  const [signupSaccoName, setSignupSaccoName] = useState("");
+  const [signupRegistration, setSignupRegistration] = useState("");
+  const [signupPassword, setSignupPassword] = useState("");
+  const [signupCode, setSignupCode] = useState("");
+  const [signupChallenge, setSignupChallenge] = useState<string | null>(null);
+  const [signupPending, setSignupPending] = useState(false);
+  const [signupBusy, setSignupBusy] = useState(false);
+  const [signupError, setSignupError] = useState<string | null>(null);
+  const [signupNotice, setSignupNotice] = useState<string | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [success, setSuccess] = useState<string | null>(null);
@@ -166,8 +190,55 @@ function App() {
     return active[0]?.saccoId ?? memberships[0]?.saccoId ?? "";
   }
 
-  useEffect(() => { const token = sessionStorage.getItem("matatu_admin_token"); if (!token) return; api.setToken(token); void api.me().then(profile => { if (!["SACCO_ADMIN", "DISPATCHER"].includes(profile.role)) { signOut(); setError("Use a SACCO admin or dispatcher account to access this app."); return; } setUser(profile); const id = resolveSaccoId(profile); if (id) { setSaccoId(id); void loadWorkspace(id, profile.role); } }).catch(() => signOut()); }, []);
+  useEffect(() => { if (!resumeSession(api, SESSION_KEY)) return; void api.me().then(profile => { if (!["SACCO_ADMIN", "DISPATCHER"].includes(profile.role)) { signOut(); setError("Use a SACCO admin or dispatcher account to access this app."); return; } setUser(profile); const id = resolveSaccoId(profile); if (id) { setSaccoId(id); void loadWorkspace(id, profile.role); } }).catch(() => signOut()); }, []);
   useEffect(() => { if (user) void refreshMfaStatus(); }, [user]);
+  async function requestSignupCode(event?: React.FormEvent) {
+    event?.preventDefault();
+    setSignupBusy(true); setSignupError(null); setSignupNotice(null);
+    setSignupCode(""); setSignupPassword("");
+    try {
+      const result = await adminSignupRequest<{ challengeToken: string; expiresAt: string }>("register/code", {
+        phone: signupPhone,
+        displayName: signupName,
+        saccoName: signupSaccoName,
+        registration: signupRegistration
+      });
+      setSignupChallenge(result.challengeToken);
+      setSignupNotice("A 6-digit verification code was sent to your phone. It expires in 10 minutes.");
+    } catch (cause) {
+      setSignupError(cause instanceof Error ? cause.message : "We could not send a verification code.");
+    } finally {
+      setSignupBusy(false);
+    }
+  }
+  async function completeSignup(event: React.FormEvent) {
+    event.preventDefault();
+    if (!signupChallenge) return;
+    setSignupBusy(true); setSignupError(null); setSignupNotice(null);
+    try {
+      await adminSignupRequest<{ status: string; requestId: string }>("register", {
+        phone: signupPhone,
+        displayName: signupName,
+        saccoName: signupSaccoName,
+        registration: signupRegistration,
+        challengeToken: signupChallenge,
+        code: signupCode,
+        password: signupPassword
+      });
+      setSignupPending(true);
+      setSignupNotice("Your request has been submitted. You can sign in after the Creator reviews and approves it.");
+      setSignupPassword(""); setSignupCode(""); setSignupChallenge(null);
+    } catch (cause) {
+      setSignupError(cause instanceof Error ? cause.message : "We could not submit your request.");
+    } finally {
+      setSignupBusy(false);
+    }
+  }
+  function closeSignup() {
+    setSignupOpen(false); setSignupChallenge(null); setSignupPending(false);
+    setSignupPhone(""); setSignupName(""); setSignupSaccoName(""); setSignupRegistration("");
+    setSignupPassword(""); setSignupCode(""); setSignupError(null); setSignupNotice(null);
+  }
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -307,8 +378,8 @@ function App() {
       setLoading(false);
     }
   }
-  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) throw new Error("Use a SACCO admin or dispatcher account to access this app."); api.setToken(result.accessToken); const profile = await api.me(); const id = resolveSaccoId(profile); if (!id) throw new Error("No active SACCO membership is assigned to this admin."); sessionStorage.setItem("matatu_admin_token", result.accessToken); setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role); } catch (cause) { api.setToken(undefined); sessionStorage.removeItem("matatu_admin_token"); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
-  function signOut() { sessionStorage.removeItem("matatu_admin_token"); api.setToken(undefined); setUser(null); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setInviteDraft({ role: "DISPATCHER", phone: "", displayName: "", licenseNo: "" }); setInviteBusy(false); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" }); setInviteActivation({ token: "", password: "" }); setInvitePreview(null); setInviteActivationBusy(false); setInviteActivationError(null); }
+  async function login(event: React.FormEvent) { event.preventDefault(); setLoading(true); setError(null); try { const result = await api.login(phone, password); if (!["SACCO_ADMIN", "DISPATCHER"].includes(result.user.role)) throw new Error("Use a SACCO admin or dispatcher account to access this app."); startSession(api, SESSION_KEY, result); const profile = await api.me(); const id = resolveSaccoId(profile); if (!id) throw new Error("No active SACCO membership is assigned to this admin."); setSaccoId(id); setUser(profile); await loadWorkspace(id, profile.role); } catch (cause) { endSession(api, SESSION_KEY); setUser(null); setError(cause instanceof ApiClientError || cause instanceof Error ? cause.message : "Unable to sign in"); } finally { setLoading(false); } }
+  function signOut() { endSession(api, SESSION_KEY); setUser(null); setResources(empty); setWorkspaceLoaded(false); setPlan(null); setLedgerSummary(null); setLedgerEntries([]); setPayoutsList([]); setMpesaSummary(null); setMpesaProbe(null); setMpesaError(null); setMpesaNotice(null); setMpesaDraft({ environment: "sandbox", shortCode: "", shortCodeType: "PAYBILL", consumerKey: "", consumerSecret: "", passkey: "", initiatorName: "", securityCredential: "" }); setMpesaEditing(false); setReconciliation(null); setReconciliationError(null); setReconcilingPayoutId(null); setRefundQueue([]); setRefundReview(null); setIncidentUpdate(null); setIncidentsList([]); setFleetRadar([]); setWorkspaceWarnings([]); setRadarError(null); setRadarUpdatedAt(null); setOperationsAlerts(null); setAnalytics(null); setAnalyticsError(null); setPassengersList([]); setDriversList([]); setPaymentRows([]); setPaymentTotals(null); setNotificationsList([]); setRatingsData(null); setError(null); setSuccess(null); setMfaStatus(null); setMfaStatusError(null); setMfaEnrollment(null); setMfaCode(""); setMfaBusy(false); setMfaIssue(null); setMfaNotice(null); setRemovingMfa(false); setStepUp(null); setStepUpCode(""); setStepUpBusy(false); setStepUpError(null); setStaffList([]); setStaffInvites([]); setStaffError(null); setInviteDraft({ role: "DISPATCHER", phone: "", displayName: "", licenseNo: "" }); setInviteBusy(false); setIssuedInvite(null); setAssignmentDraft({ driverId: "", vehicleId: "" }); setInviteActivation({ token: "", password: "" }); setInvitePreview(null); setInviteActivationBusy(false); setInviteActivationError(null); }
   async function createVehicle(event: React.FormEvent) {
     event.preventDefault(); setError(null); setSuccess(null); setLoading(true);
     try {
@@ -750,8 +821,7 @@ function App() {
         setInviteActivation({ token: "", password: "" });
         return;
       }
-      api.setToken(result.accessToken);
-      sessionStorage.setItem("matatu_admin_token", result.accessToken);
+      startSession(api, SESSION_KEY, result);
       const profile = await api.me();
       setUser(profile);
       setPhone(profile.phone ?? "");
@@ -978,7 +1048,29 @@ function App() {
           : "Not active"
     : null;
   if (!user) return <main className="auth"><div className="auth-stack">
-    <form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker"><Icon name="bus" size={15} /> SACCO ADMIN</span><h1>Every bus, every trip, one place.</h1><p>Sign in to run your fleet, routes, staff and payments.</p><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input value={phone} onChange={e => setPhone(e.target.value)} required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <b className="error" role="alert"><Icon name="warn" size={15} /> {error}</b>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button></form>
+    {signupOpen ? (
+      <form className="login" onSubmit={signupChallenge ? completeSignup : requestSignupCode}>
+        <div className="mark">M</div><span className="kicker"><Icon name="bus" size={15} /> SACCO ADMIN</span>
+        <h1>{signupPending ? "Request submitted" : signupChallenge ? "Verify your phone" : "Request an admin account"}</h1>
+        <p>{signupPending ? "Your request is waiting for Creator approval." : "Verify your phone and submit your SACCO details for review."}</p>
+        {!signupPending && <>
+          <label><span className="field-label"><Icon name="person" size={15} /> Your name</span><input value={signupName} onChange={event => setSignupName(event.target.value)} autoComplete="name" minLength={2} maxLength={80} disabled={Boolean(signupChallenge)} required /></label>
+          <label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input type="tel" value={signupPhone} onChange={event => setSignupPhone(event.target.value)} inputMode="tel" autoComplete="tel" placeholder="07xx xxx xxx" disabled={Boolean(signupChallenge)} required /></label>
+          <label><span className="field-label"><Icon name="building" size={15} /> SACCO name</span><input value={signupSaccoName} onChange={event => setSignupSaccoName(event.target.value)} minLength={2} maxLength={120} disabled={Boolean(signupChallenge)} required /></label>
+          <label><span className="field-label"><Icon name="file" size={15} /> Registration</span><input value={signupRegistration} onChange={event => setSignupRegistration(event.target.value)} minLength={2} maxLength={40} disabled={Boolean(signupChallenge)} required /></label>
+          {signupChallenge && <>
+            <label><span className="field-label"><Icon name="key" size={15} /> Verification code</span><input value={signupCode} onChange={event => setSignupCode(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6-digit code" required /></label>
+            <label><span className="field-label"><Icon name="lock" size={15} /> Create password</span><input type="password" value={signupPassword} onChange={event => setSignupPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+          </>}
+        </>}
+        {signupNotice && <p className="notice success" role="status">{signupNotice}</p>}
+        {signupError && <b className="error" role="alert"><Icon name="warn" size={15} /> {signupError}</b>}
+        {!signupPending && <button disabled={signupBusy}>{signupBusy ? "Please wait…" : signupChallenge ? "Submit for approval" : "Send verification code"}</button>}
+        {signupChallenge && !signupPending && <button type="button" className="link" onClick={() => void requestSignupCode()} disabled={signupBusy}>Send a new code</button>}
+        <button type="button" className="link" onClick={closeSignup}>Back to sign in</button>
+      </form>
+    ) : <>
+    <form className="login" onSubmit={login}><div className="mark">M</div><span className="kicker"><Icon name="bus" size={15} /> SACCO ADMIN</span><h1>Every bus, every trip, one place.</h1><p>Sign in to run your fleet, routes, staff and payments.</p><label><span className="field-label"><Icon name="phone" size={15} /> Phone</span><input type="tel" inputMode="tel" autoComplete="username" value={phone} onChange={e => setPhone(e.target.value)} required /></label><label><span className="field-label"><Icon name="lock" size={15} /> Password</span><span className="password-row"><input type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" className="peek" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}><Icon name={showPassword ? "eyeOff" : "eye"} size={18} /></button></span></label>{error && <b className="error" role="alert"><Icon name="warn" size={15} /> {error}</b>}<button disabled={loading}><Icon name="arrowRight" size={17} /> {loading ? "Signing in…" : "Sign in"}</button><button type="button" className="link" onClick={() => { setSignupOpen(true); setSignupPhone(phone); setSignupError(null); setSignupNotice(null); }}>Need an admin account? Request one</button></form>
     <form className="login invite-activation" onSubmit={invitePreview ? activateStaffInvite : checkInviteCode}>
       <span className="kicker"><Icon name="ticket" size={15} /> STAFF INVITE</span>
       <h2>Use your invite code</h2>
@@ -990,6 +1082,7 @@ function App() {
       <button disabled={inviteActivationBusy || !inviteActivation.token.trim() || (invitePreview !== null && inviteActivation.password.length < 8)}><Icon name={invitePreview ? "check" : "search"} size={16} /> {inviteActivationBusy ? "Working…" : invitePreview ? "Activate my account" : "Check code"}</button>
       {invitePreview && <button type="button" className="link" onClick={() => { setInvitePreview(null); setInviteActivationError(null); }}>Use a different code</button>}
     </form>
+    </>}
     <InstallApp appName="Matatu OS SACCO Admin" compact />
   </div></main>;
   const liveTrips = resources.trips.filter(t => ["BOARDING", "IN_TRANSIT"].includes(t.status)).length;
@@ -1256,7 +1349,7 @@ function App() {
             items={mapItems}
             saccoId={resources.sacco?.id ?? ""}
             apiBaseUrl={apiBaseUrl}
-            token={sessionStorage.getItem("matatu_admin_token") ?? ""}
+            token={sessionToken(SESSION_KEY) ?? ""}
             emptyMessage="The map plots only boarding or in-transit trips whose driver is reporting GPS. Start the trip and keep the driver app open."
             tileUrl={import.meta.env.VITE_MAP_TILE_URL}
             tileAttribution={import.meta.env.VITE_MAP_TILE_ATTRIBUTION}
