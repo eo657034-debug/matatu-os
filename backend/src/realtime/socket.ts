@@ -7,6 +7,7 @@ import { isPrivateNetworkOrigin } from "../config/origins.js";
 import { prisma } from "../db/prisma.js";
 import { verifyAccessToken } from "../modules/auth/tokens.js";
 import { isSessionPastAbsoluteLifetime } from "../modules/auth/middleware.js";
+import { isCreatorOwner } from "../modules/auth/creatorAccess.js";
 
 type SocketAuth = { userId: string; role: string; sessionId: string };
 let realtimeServer: Server | undefined;
@@ -59,8 +60,15 @@ export function createRealtimeServer(httpServer: HttpServer) {
       if (!token) return next(new Error("Authentication required"));
       const { payload } = await verifyAccessToken(token);
       if (typeof payload.sub !== "string" || typeof payload.sid !== "string" || typeof payload.role !== "string") return next(new Error("Invalid authentication token"));
-      const session = await prisma.session.findUnique({ where: { id: payload.sid } });
+      const session = await prisma.session.findUnique({
+        where: { id: payload.sid },
+        include: { user: { select: { role: true, phoneHash: true } } }
+      });
       if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt <= new Date() || isSessionPastAbsoluteLifetime(session)) return next(new Error("Session expired or revoked"));
+      if (session.user.role === "CREATOR" && (!session.user.phoneHash || !isCreatorOwner(session.user.phoneHash))) {
+        await prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+        return next(new Error("Creator owner restriction"));
+      }
       socket.data.auth = { userId: payload.sub, role: payload.role, sessionId: session.id } satisfies SocketAuth;
       next();
     } catch {

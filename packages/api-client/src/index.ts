@@ -1,53 +1,9 @@
 import type { AccountErasureResult, AdminAccessActivationResult, AdminAccessRequestResult, AdminAccessRequestSummary, AdminAccessStatus, AdminPasswordResetLinkResult, ApiEnvelope, AssistantActionOutcome, AssistantHistory, AssistantReply, AssistantStatus, BoardingPassSummary, BoardingVerification, BookingDetail, BookingRefundSummary, BookingSummary, CapacitySummary, CreateSaccoResult, DriverListResponse, DriverRatingItem, FareQuote, FinancialLedgerEntry, FinancialLedgerSummary, FleetRadarItem, IncidentReportSummary, LocationFreshness, MfaChallengeResult, MfaEnrollment, MfaEnrollmentResult, MfaRecoveryCodesResult, MfaScope, MfaStatus, MpesaProbeResult, MpesaShortCodeType, NotificationsResponse, OperationsAlertsResponse, OperationsAnalytics, OperationsExportDataset, PassengerDataExport, PassengerListResponse, PassengerTripSummary, PaymentSummary, PaymentsReadiness, PaymentTransactionsResponse, PayoutRequestResponse, PayoutSummary, PlatformOverview, PublicNetwork, PublicTripTrackingItem, RatingsResponse, RefundQueueItem, RefundRequestResult, RouteSummary, SaccoMpesaRotateResult, SaccoMpesaSaveResult, SaccoMpesaSummary, SaccoOperationsSummary, SaccoPlan, SaccoReconciliationReport, SaccoSummary, StaffInviteAcceptResult, StaffInviteCreated, StaffInviteListResponse, StaffInvitePreview, StaffListResponse, StaffRole, SubscriptionCheckoutResult, SubscriptionOrder, SubscriptionSummary, TripCancellationResult, TripLocation, TripManifest, TripProgress, TripSeatMap, TripSummary, UserSummary, VehicleCheckInput, VehicleCheckSummary, VehicleClass, VehicleMaintenanceResponse, VehicleServiceRecordSummary, VehicleSummary, WalkInSaleResult } from "@matatu/shared-types";
 
 export { explainError } from "./friendly.js";
-export { sessionRejected } from "./session.js";
-
-export interface StoredApiSession {
-  accessToken: string;
-  expiresAt?: string;
-  user?: UserSummary;
-}
-
-function browserSessionStorage(): Storage | null {
-  if (typeof sessionStorage === "undefined") return null;
-  return sessionStorage;
-}
-
-export function startSession(api: MatatuApiClient, key: string, session: StoredApiSession): void {
-  api.setToken(session.accessToken);
-  browserSessionStorage()?.setItem(key, JSON.stringify(session));
-}
-
-export function resumeSession(api: MatatuApiClient, key: string): boolean {
-  const raw = browserSessionStorage()?.getItem(key);
-  if (!raw) return false;
-  try {
-    const session = JSON.parse(raw) as StoredApiSession;
-    if (!session.accessToken) return false;
-    api.setToken(session.accessToken);
-    return true;
-  } catch {
-    browserSessionStorage()?.removeItem(key);
-    return false;
-  }
-}
-
-export function endSession(api: MatatuApiClient, key: string): void {
-  api.setToken(undefined);
-  browserSessionStorage()?.removeItem(key);
-}
-
-export function sessionToken(key: string): string | null {
-  const raw = browserSessionStorage()?.getItem(key);
-  if (!raw) return null;
-  try {
-    const session = JSON.parse(raw) as StoredApiSession;
-    return session.accessToken || null;
-  } catch {
-    return null;
-  }
-}
+export { endSession, resumeSession, sessionRejected, sessionToken, startSession } from "./session.js";
+export type { SessionResult, StoredSession } from "./session.js";
+export type { SessionResult as StoredApiSession } from "./session.js";
 
 export class ApiClientError extends Error {
   constructor(
@@ -132,7 +88,12 @@ export class MatatuApiClient {
     const maxAttempts = safeToRetry ? this.retries + 1 : 1;
     // Sign-in endpoints carry their own credential; retrying them after a
     // refresh would either loop or mask a bad password.
-    const renewsItself = path === "/api/v1/auth/login" || path === "/api/v1/auth/register" || path === "/api/v1/auth/refresh" || path === "/api/v1/auth/invites/accept";
+    const renewsItself = path === "/api/v1/auth/login"
+      || path === "/api/v1/auth/register"
+      || path === "/api/v1/auth/refresh"
+      || path === "/api/v1/auth/invites/accept"
+      || path.startsWith("/api/v1/auth/passenger/register")
+      || path.startsWith("/api/v1/auth/admin/register");
     let lastNetworkError: unknown;
     let refreshed = false;
 
@@ -215,7 +176,8 @@ export class MatatuApiClient {
   }
 
   login(phone: string, password: string) { return this.request<{ accessToken: string; refreshToken: string; expiresAt: string; user: UserSummary }>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ phone, password }) }); }
-  registerPassenger(input: { name: string; phone: string; password: string }) { return this.request<{ accessToken: string; refreshToken: string; expiresAt: string; user: UserSummary }>("/api/v1/auth/register", { method: "POST", body: JSON.stringify(input) }); }
+  requestPassengerRegistrationCode(phone: string) { return this.request<{ challengeToken: string; expiresAt: string }>("/api/v1/auth/passenger/register/code", { method: "POST", body: JSON.stringify({ phone }) }); }
+  registerPassenger(input: { displayName: string; phone: string; password: string; challengeToken: string; code: string }) { return this.request<{ accessToken: string; refreshToken: string; expiresAt: string; user: UserSummary }>("/api/v1/auth/passenger/register", { method: "POST", body: JSON.stringify(input) }); }
   requestAdminAccess(input: { name: string; phone: string; password: string; email?: string; saccoName: string; saccoRegistration: string }) { return this.request<AdminAccessRequestResult>("/api/v1/admin-access/requests", { method: "POST", body: JSON.stringify(input) }); }
   adminAccessStatus(requestCode: string) { return this.request<AdminAccessStatus>("/api/v1/admin-access/status", { method: "POST", body: JSON.stringify({ requestCode }) }); }
   adminAccessRequests() { return this.request<AdminAccessRequestSummary[]>("/api/v1/admin-access/requests"); }

@@ -172,7 +172,7 @@ async function cancelTripWithCascade(req: AuthenticatedRequest, trip: Cancellabl
     }, tx);
 
     return { expiredHolds, refundsRequested, refundAmountMinor, boardedBookings, notices };
-  }, { isolationLevel: "Serializable" });
+  }, { isolationLevel: "Serializable", maxWait: 30_000, timeout: 30_000 });
 
   let passengersNotified = 0;
   try {

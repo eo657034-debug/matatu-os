@@ -444,7 +444,7 @@ adminAccessRouter.post("/requests/:requestId/approve", authenticate, requireRole
         metadata: { saccoId: sacco.id }
       }, tx);
       return { claimed: true as const, saccoId: sacco.id };
-    });
+    }, { maxWait: 30_000, timeout: 30_000 });
     if (!approval.claimed) throw new HttpError(409, "This request is no longer waiting for review.", "ADMIN_ACCESS_REQUEST_ALREADY_REVIEWED");
 
     let invitation;
