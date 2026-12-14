@@ -2,6 +2,18 @@
 
 This is the next operational procedure to move Matatu OS from a validated codebase to a real production deployment.
 
+## API OTP route deployment check
+
+The repository API mounts OTP registration at `POST /api/v1/auth/passenger/register/code`
+and `POST /api/v1/auth/admin/register/code`, with completion at
+`POST /api/v1/auth/passenger/register` and `POST /api/v1/auth/admin/register`.
+The browser Admin and Passenger apps call those routes. A live deployment that answers
+404 to them is running an older API build or an obsolete router/base-path configuration;
+confirm that the deployed API is from this revision and has been rebuilt/restarted after
+migrations. Do not add the removed legacy `/api/v1/auth/register` route to production:
+it would bypass the OTP and create a success-shaped account-registration path that is not
+implemented by the current public API.
+
 ## 1. Production environment lock
 
 - Set `NODE_ENV=production` on the API host.

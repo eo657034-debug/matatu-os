@@ -322,7 +322,7 @@ bookingsRouter.post("/", authenticate, requireRoles("PASSENGER"), validate(creat
         metadata: { saccoId, tripId, reference: booking.reference, seats: booking.seats, seatNumbers, fareAmountMinor: fare.amountMinor }
       }, tx);
       return { booking: { ...booking, seatNumbers }, idempotent: false };
-        }, { isolationLevel: "Serializable" });
+        }, { isolationLevel: "Serializable", maxWait: 30_000, timeout: 30_000 });
       } catch (error) {
         const code = (error as { code?: string })?.code;
         if (!["P2002", "P2034"].includes(code ?? "") || attempt === 2) throw error;
@@ -565,7 +565,7 @@ bookingsRouter.post("/walk-in", authenticate, requireRoles("CREATOR", "SACCO_ADM
             },
             idempotent: false
           };
-        }, { isolationLevel: "Serializable" });
+        }, { isolationLevel: "Serializable", maxWait: 30_000, timeout: 30_000 });
       } catch (error) {
         const code = (error as { code?: string })?.code;
         if (!["P2002", "P2034"].includes(code ?? "") || attempt === 2) throw error;

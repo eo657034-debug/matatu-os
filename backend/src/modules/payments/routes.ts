@@ -283,7 +283,7 @@ mpesaCallbackRouter.post("/callback", async (req, res, next) => {
           }
         }, tx);
         return "VERIFIED" as const;
-      });
+      }, { maxWait: 30_000, timeout: 30_000 });
 
       const booking = await prisma.booking.findUnique({
         where: { id: payment.bookingId },
@@ -578,7 +578,7 @@ mpesaCallbackRouter.post("/c2b/confirmation", async (req, res, next) => {
           }
         }, tx);
         return { status: "VERIFIED" as const, paymentId: payment.id };
-      }, { isolationLevel: "Serializable" });
+      }, { isolationLevel: "Serializable", maxWait: 30_000, timeout: 30_000 });
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
         return res.json({ ResultCode: 0, ResultDesc: "Duplicate transaction already recorded" });

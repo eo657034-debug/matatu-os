@@ -198,9 +198,14 @@ export default function App() {
     if (!duty) return;
     const running = assigned.some(trip => trip.id === duty.tripId && trip.status === "IN_TRANSIT");
     if (!running) {
-      await flushBreadcrumbs(duty).catch(() => undefined);
-      await clearDuty();
-      setQueuedPoints(0);
+      const flushed = await flushBreadcrumbs(duty).catch(() => null);
+      if (flushed?.remaining === 0) {
+        await clearDuty();
+        setQueuedPoints(0);
+      } else {
+        setQueuedPoints(flushed?.remaining ?? await countQueued(duty.tripId));
+        setStatusMsg("Trip ended, but unsent GPS points remain queued. Reconnect and reopen the app to retry.");
+      }
       setIsTracking(false);
       return;
     }
@@ -317,9 +322,17 @@ export default function App() {
     }
     const duty = await loadDuty();
     if (duty) {
-      await flushBreadcrumbs(duty).catch(() => undefined);
+      const flushed = await flushBreadcrumbs(duty).catch(() => null);
+      if (flushed?.remaining === 0) {
+        await clearDuty();
+        setQueuedPoints(0);
+      } else {
+        setQueuedPoints(flushed?.remaining ?? await countQueued(duty.tripId));
+        setStatusMsg("GPS tracking stopped, but unsent points remain queued for retry.");
+        setIsTracking(false);
+        return;
+      }
     }
-    await clearDuty();
     setIsTracking(false);
     setQueuedPoints(0);
   }
@@ -330,7 +343,7 @@ export default function App() {
     try {
       if (next === "COMPLETED") {
         const duty = await loadDuty();
-        if (duty?.tripId === trip.id) {
+        if (duty && duty.tripId === trip.id) {
           const flushed = await flushBreadcrumbs(duty);
           if (flushed.remaining > 0) {
             setStatusMsg(`${flushed.remaining} queued GPS point${flushed.remaining === 1 ? "" : "s"} could not be uploaded. Reconnect and retry completion.`);

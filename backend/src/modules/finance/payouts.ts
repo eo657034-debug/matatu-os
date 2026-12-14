@@ -197,7 +197,7 @@ async function reservePayout(input: PayoutRequestInput, mode: "SIMULATED" | "LIV
         }
       });
       return { payout, created: true };
-    });
+    }, { maxWait: 30_000, timeout: 30_000 });
   } catch (error) {
     if (isUniqueViolation(error)) {
       const existing = await prisma.payout.findUnique({ where: { idempotencyKey: input.idempotencyKey } });

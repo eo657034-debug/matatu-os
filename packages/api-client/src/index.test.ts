@@ -1,11 +1,140 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { explainError } from "./friendly.js";
-import { ApiClientError, MatatuApiClient } from "./index.js";
+import { ApiClientError, MatatuApiClient, resumeSession, sessionToken, startSession } from "./index.js";
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
+
+function installLocalStorage() {
+  const values = new Map<string, string>();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); }
+    }
+  });
+  return {
+    values,
+    restore() {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  };
+}
+
+test("refreshes and persists a browser session after an access-token rejection", async () => {
+  const storage = installLocalStorage();
+  try {
+    const authorization: Array<string | null> = [];
+    let protectedCalls = 0;
+    const client = new MatatuApiClient({
+      baseUrl: "http://api.test",
+      retries: 0,
+      fetcher: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        authorization.push(new Headers(init?.headers).get("authorization"));
+        if (path === "/api/v1/auth/refresh") {
+          return json({ data: { accessToken: "access-2", refreshToken: "refresh-2", expiresAt: "2030-01-01T00:00:00.000Z" } });
+        }
+        protectedCalls += 1;
+        if (protectedCalls === 1) return json({ error: { code: "AUTH_INVALID" } }, 401);
+        return json({ data: { id: "p1", displayName: "Passenger", role: "PASSENGER", memberships: [] } });
+      }
+    });
+
+    startSession(client, "matatu_session", {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: "2029-01-01T00:00:00.000Z",
+      user: { id: "p1", displayName: "Passenger", role: "PASSENGER" }
+    });
+
+    await client.me();
+
+    assert.deepEqual(authorization, ["Bearer access-1", "Bearer access-1", "Bearer access-2"]);
+    assert.equal(sessionToken("matatu_session"), "access-2");
+    assert.equal(JSON.parse(storage.values.get("matatu_session") ?? "{}").refreshToken, "refresh-2");
+  } finally {
+    storage.restore();
+  }
+});
+
+test("restores refresh-aware sessions after a reload", async () => {
+  const storage = installLocalStorage();
+  try {
+    const seed = new MatatuApiClient({ baseUrl: "http://api.test", fetcher: async () => json({ data: {} }) });
+    startSession(seed, "matatu_session", {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: "2029-01-01T00:00:00.000Z",
+      user: { id: "p1", displayName: "Passenger", role: "PASSENGER" }
+    });
+
+    const authorization: Array<string | null> = [];
+    let protectedCalls = 0;
+    const reloaded = new MatatuApiClient({
+      baseUrl: "http://api.test",
+      retries: 0,
+      fetcher: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        authorization.push(new Headers(init?.headers).get("authorization"));
+        if (path === "/api/v1/auth/refresh") {
+          return json({ data: { accessToken: "access-2", refreshToken: "refresh-2", expiresAt: "2030-01-01T00:00:00.000Z" } });
+        }
+        protectedCalls += 1;
+        if (protectedCalls === 1) return json({ error: { code: "AUTH_INVALID" } }, 401);
+        return json({ data: { id: "p1", displayName: "Passenger", role: "PASSENGER", memberships: [] } });
+      }
+    });
+
+    assert.ok(resumeSession(reloaded, "matatu_session"));
+    await reloaded.me();
+
+    assert.deepEqual(authorization, ["Bearer access-1", "Bearer access-1", "Bearer access-2"]);
+    assert.equal(sessionToken("matatu_session"), "access-2");
+  } finally {
+    storage.restore();
+  }
+});
+
+test("uses passenger OTP challenge and completion routes", async () => {
+  const requests: Array<{ path: string; body: unknown }> = [];
+  const client = new MatatuApiClient({
+    baseUrl: "http://api.test",
+    fetcher: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      requests.push({ path, body: JSON.parse(String(init?.body)) });
+      return json({ data: requests.length === 1
+        ? { challengeToken: "a".repeat(32), expiresAt: "2030-01-01T00:00:00.000Z" }
+        : { accessToken: "access", refreshToken: "refresh", expiresAt: "2030-01-01T00:00:00.000Z", user: { id: "p1", displayName: "Passenger", role: "PASSENGER" } } });
+    }
+  });
+
+  await client.requestPassengerRegistrationCode("+254700000000");
+  await client.registerPassenger({
+    displayName: "Passenger",
+    phone: "+254700000000",
+    password: "passenger-password",
+    challengeToken: "a".repeat(32),
+    code: "123456"
+  });
+
+  assert.deepEqual(requests, [
+    { path: "/api/v1/auth/passenger/register/code", body: { phone: "+254700000000" } },
+    { path: "/api/v1/auth/passenger/register", body: {
+      displayName: "Passenger",
+      phone: "+254700000000",
+      password: "passenger-password",
+      challengeToken: "a".repeat(32),
+      code: "123456"
+    } }
+  ]);
+});
 
 test("retries safe requests on transient server errors", async () => {
   let calls = 0;

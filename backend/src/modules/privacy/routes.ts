@@ -272,7 +272,7 @@ privacyRouter.post("/erasure", authenticate, requireRoles("PASSENGER"), validate
         tx
       );
       return { retainedBookings, retainedPayments };
-    });
+    }, { maxWait: 30_000, timeout: 30_000 });
 
     res.setHeader("Cache-Control", "no-store");
     res.json({
